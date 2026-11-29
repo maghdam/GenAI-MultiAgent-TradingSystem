@@ -61,13 +61,22 @@ def propose_studio_draft_for_review(strategy: str, source: str) -> dict:
     }
 
 
-def create_server():
+def create_server(proposal_handler=None):
     """Exactly one *proposal-only* tool; do not register any approval/save."""
     # Optional SDK, never imported for normal TradeAgent server startup.
     from mcp.server.mcpserver import MCPServer
 
     server = MCPServer("TradeAgent Local Draft Proposal (Restricted)")
-    server.tool()(propose_studio_draft_for_review)
+    if proposal_handler is None:
+        server.tool()(propose_studio_draft_for_review)
+    else:
+        # Optional operator-started graphical mode; still proposal-only.
+        def propose_studio_draft_for_review_gui(strategy: str, source: str) -> dict:
+            """Submit a candidate to the independent local review window. No save or execution."""
+            return proposal_handler(strategy, source)
+
+        propose_studio_draft_for_review_gui.__name__ = "propose_studio_draft_for_review"
+        server.tool()(propose_studio_draft_for_review_gui)
     return server
 
 
@@ -131,10 +140,10 @@ class _TokenGate:
         await self._app(scope, receive, send)
 
 
-def create_app(token: str):
+def create_app(token: str, *, proposal_handler=None):
     """Build an explicitly authenticated, independent loopback MCP ASGI app."""
     _validate_token(token)
-    server = create_server()
+    server = create_server(proposal_handler)
     app = server.streamable_http_app(
         stateless_http=True,
         json_response=True,

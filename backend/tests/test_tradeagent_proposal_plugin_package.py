@@ -45,7 +45,7 @@ def test_plugin_manifest_advertises_distinct_metadata_write_and_local_requiremen
     manifest = _json(PROPOSAL / "plugin.json")
     assert manifest["$schema"] == "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
     assert manifest["name"] == "tradeagent-proposal"
-    assert manifest["version"] == "0.1.0"
+    assert manifest["version"] == "0.1.1"
     extension = manifest["extensions"]["com.openai"]
     assert extension["requires_local_executor"] is True
     interface = extension["interface"]
