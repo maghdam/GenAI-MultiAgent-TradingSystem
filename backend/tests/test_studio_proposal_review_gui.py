@@ -18,7 +18,9 @@ SOURCE = "import pandas as pd\n\ndef signals(df):\n    return pd.Series(0, index
 
 @pytest.fixture
 def inbox(tmp_path, monkeypatch):
-    monkeypatch.setattr(drafts, "STRATEGY_DIR", tmp_path)
+    generated = tmp_path / "generated"
+    generated.mkdir()
+    monkeypatch.setattr(drafts, "STRATEGY_DIR", generated)
     return ReviewInbox()
 
 
@@ -26,7 +28,7 @@ def test_proposal_only_until_independent_callback(inbox, tmp_path):
     receipt = inbox.submit("new_draft", SOURCE)
     assert receipt["status"] == "pending"
     assert "source" not in receipt
-    assert not list(tmp_path.iterdir())
+    assert not list((tmp_path / "generated").iterdir())
     item = inbox.current()
     assert item.candidate.canonical_bytes == SOURCE.encode()
     assert item.candidate.source_sha256 == receipt["source_sha256"]
@@ -35,7 +37,7 @@ def test_proposal_only_until_independent_callback(inbox, tmp_path):
     result = inbox.save_reviewed(item)  # simulate independent local callback
     assert result["saved"] is True
     assert result["stage"] == "draft"
-    assert (tmp_path / "new_draft.py").read_bytes() == SOURCE.encode()
+    assert (tmp_path / "generated" / "new_draft.py").read_bytes() == SOURCE.encode()
     assert inbox.current() is None
     with pytest.raises(approvals.DraftApprovalError, match="review_no_longer_pending"):
         inbox.save_reviewed(item)
@@ -49,7 +51,7 @@ def test_busy_and_wrong_snapshot_cannot_replace_or_save(inbox, tmp_path):
     with pytest.raises(approvals.DraftApprovalError, match="review_no_longer_pending"):
         inbox.save_reviewed(replace(item))
     assert inbox.current() is item
-    assert not list(tmp_path.iterdir())
+    assert not list((tmp_path / "generated").iterdir())
 
 
 @pytest.mark.parametrize("action", ["discard", "expire", "close"])
@@ -67,11 +69,11 @@ def test_discard_expiry_close_block_stale_review(inbox, tmp_path, monkeypatch, a
     assert inbox.current() is None
     with pytest.raises(approvals.DraftApprovalError, match="review_no_longer_pending"):
         inbox.save_reviewed(item)
-    assert not list(tmp_path.iterdir())
+    assert not list((tmp_path / "generated").iterdir())
 
 
 def test_create_only_preserves_existing_file(inbox, tmp_path):
-    existing = tmp_path / "first.py"
+    existing = tmp_path / "generated" / "first.py"
     existing.write_bytes(b"existing")
     inbox.submit("first", SOURCE)
     with pytest.raises(drafts.DraftCreateError, match="strategy_name_already_exists"):
@@ -90,5 +92,5 @@ def test_gui_mcp_inventory_still_proposal_only(inbox):
     server = gateway.create_server(inbox.submit)
     tools = asyncio.run(server.list_tools())
     assert {tool.name for tool in tools} == {"propose_studio_draft_for_review"}
-    assert set(tools[0].inputSchema["properties"]) == {"strategy", "source"}
+    assert set(tools[0].input_schema["properties"]) == {"strategy", "source"}
     assert isinstance(gateway.create_app("a" * 64, proposal_handler=inbox.submit), gateway._TokenGate)
