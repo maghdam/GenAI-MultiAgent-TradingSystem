@@ -4,7 +4,6 @@ from __future__ import annotations
 from typing import Tuple, Optional
 import logging
 import pandas as pd
-import backend.ctrader_client as ctd
 import time
 import random
 
@@ -23,6 +22,9 @@ def fetch_data(symbol: str, timeframe: str, num_bars: int = 5000) -> Tuple[pd.Da
     try:
         if not sym:
             raise ValueError("Symbol is required")
+
+        # Broker credentials/client are only needed for actual feed requests.
+        import backend.ctrader_client as ctd
 
         if not ctd.is_connected():
             raise RuntimeError("cTrader feed not connected")
