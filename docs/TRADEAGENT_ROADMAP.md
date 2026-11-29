@@ -3105,7 +3105,7 @@ The operator used the supported desktop uninstall/reinstall process. The install
 
 ## 38. Released — conversational strategy creation, single operator review/save workflow (2026-11-29)
 
-**Status:** ✅ **Released and operator clean-synchronized** through PR #168, merge `818827612099dfe57ce5970c0230b245ad166400`. Final documentation head `a4aeed79ed12ed585dd943ffeb4250bd79157126` passed operator exact-head docs-only delta/diff/clean checks and GitHub CI #716 (both jobs success). Live operator strategy-save demonstration and native plugin-owned authentication are not verified.
+**Status:** ✅ **Released and operator clean-synchronized** through PR #168, merge `818827612099dfe57ce5970c0230b245ad166400`. Final documentation head `a4aeed79ed12ed585dd943ffeb4250bd79157126` passed operator exact-head docs-only delta/diff/clean checks and GitHub CI #716 (both jobs success). Actual operator strategy-save demonstrated 2026-11-29 (see field evidence below); native plugin-owned authentication remains unverified.
 
 **Goal:** Deliver usable strategy creation from ChatGPT/Codex without requiring another standalone native-authentication diagnostics PR. Reuse the released canonical source policy, pending metadata ledger, independent console approval and transactional create-exclusive saver (§32–35). Add a single operator-owned `review-save` subcommand to `scripts/studio_approved_draft.py`: accept exactly one of a new name (local proposal fallback) or existing pending request ID (including a native MCP proposal), plus a separately reviewed source file. Read one bounded UTF-8 source snapshot, require interactive input/output, clearly warn that successful approval immediately saves one new research draft, call existing exact name/hash confirmation, then immediately commit the same snapshot through the existing one-time approval-bound service. Existing CLI subcommands and both MCP gateways remain unchanged. No model-driven approval, auto-execution, overwrite, backtest, broker, order, or trade.
 
@@ -3118,9 +3118,9 @@ The operator used the supported desktop uninstall/reinstall process. The install
 
 ---
 
-## 39. Active next item — historical research backtesting and results (2026-11-29)
+## 39. Released — historical research backtesting and results (2026-11-29)
 
-**Status:** ✅ **Implementation verified** on operator Windows and exact implementation-head GitHub CI; final evidence-only documentation head CI and merge pending. Real historical-data field demonstration and native conversational submission remain unverified.
+**Status:** ✅ **Released and clean-synchronized** through PR #169 at `d3b9b665d163e5e0fe881e2b27e44e2b8d48ccef`. Final docs-only head `4dfaddb6adb178a7bb3bc1de4f8fff907379d5d6` passed operator release check and CI #719, both jobs. Real historical-data field demonstration and native conversational submission remain unverified.
 
 **Baseline:** PR #168 merged and operator clean-synchronized main at `818827612099dfe57ce5970c0230b245ad166400`; final premerge CI #716 passed. No open PR at start. Postmerge CI is not independently visible through the available PR-filtered query; no claim of postmerge success.
 
@@ -3131,3 +3131,16 @@ The operator used the supported desktop uninstall/reinstall process. The install
 **Operator validation / work log (2026-11-29):** Operator fetched and switched to tracked `feat/studio-offline-research-backtest` at exact implementation HEAD `9815f18cc49381fe89af026e8bf56191419fa0fd`, confirmed all six expected file paths, and ran focused offline research backtest, draft correctness, realism and validation methodology tests: 47 passed, no failures or skips. `git diff --check origin/main...HEAD` passed and worktree remained clean. Independently verified GitHub Actions CI #718 (run 46253524032) on this exact implementation head: Python 3.12 full backend tests and Node 22 frontend production build both succeeded. Local full regression was not duplicated under the streamlined validation workflow. Tests used synthetic temporary inputs and isolated test storage; no real broker data, strategy save, live trading or actual operator historical backtest was exercised. Final evidence-only documentation delta and matching CI required before merge; no repeat local full regression for that delta.
 
 **Follow-up:** native conversational submission/retrieval remains to be integrated through a separately permissioned supported path after this local functional baseline; optimization/comparison and supervised paper deployment follow. Do not promote based on a single offline result.
+
+
+---
+
+## 40. Active next item — independent graphical review for conversational draft saving (2026-11-29)
+
+**Status:** Implementation candidate; Windows focused tests, exact-head CI and actual native field operation pending.
+
+**Field evidence and operator priority:** On clean-synchronized main after PR #169 the operator ran the released local `review-save` for `us30_ema_pullback_v1`. Literal approval instruction was denied without a save; a new request with exact independently entered name/hash succeeded, returning saved=true, lifecycle_version=1, stage=draft and canonical SHA256 `1082492887fcf9ca110a6a6e78e25961bb8afacf3a9b04e24b31d2384f7ed945`. No broker or backtest was performed. The operator explicitly wants conversational Codex/ChatGPT Work plugin use without per-operation terminal commands; prioritize this over further manual CSV research. Native plugin-owned bearer authentication remains unverified; second temporary config recovery remains unreported. Do not claim Work/cloud connectivity.
+
+**Goal:** Reuse the authenticated proposal-only loopback MCP transport and exact name/hash approval ledger/create-exclusive saver. Optional independently operator-started Tk desktop review gateway displays one canonical candidate in memory; refuses replacement, expires/discards/closes safely, requires human review checkbox and separate native confirmation, uses the same immutable snapshot and existing transactional create-only save. Share the internal approval transition with console without publishing it as an MCP/HTTP method. Default headless gateway and separate five-tool read-only gateway stay unchanged. Only one proposal MCP tool; no credentials in package; no approval/save/execution/backtest/trade tool. Proposal plugin 0.1.1 clarifies independent graphical review. No raw source in SQLite or staged file; pending metadata expires normally. GUI is not protection against arbitrary same-user code or synthetic input. No auto-start, public endpoint, tunnel, or bypass. One-time setup/launch and native bearer attachment are still needed.
+
+**Acceptance:** isolated inbox/source-bound save, busy/stale/expired/discard/close, existing-file preservation and proposal-only SDK inventory tests; run focused Windows approval/commit/proposal gateway/package regressions and full CI. No real GUI approval or live native call in automated tests. After verification, demonstrate one genuinely authenticated native proposal, independent graphical review/save, and read-only catalog confirmation; retain blocked native gate if authentication fails. Then implement restricted conversational historical backtesting and comparison. No automatic promotion or orders.
