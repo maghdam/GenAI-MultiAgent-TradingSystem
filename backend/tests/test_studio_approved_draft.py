@@ -438,3 +438,86 @@ def test_read_gateway_remains_exactly_five_tools_and_does_not_expose_approval():
     }
     assert "request_draft_approval" not in tools
     assert "create_from_approved_local_request" not in tools
+
+@pytest.mark.parametrize("from_mcp", [False, True], ids=["local", "mcp-proposal"])
+def test_review_save_workflow(monkeypatch, generated_dir, tmp_path, capsys, from_mcp):
+    from scripts import studio_approved_draft as cli
+    from backend.chatgpt_draft_proposal_mcp import propose_studio_draft_for_review
+
+    name = "new_conversational_research"
+    source_file = tmp_path / "reviewed.py"
+    source_file.write_text(CODE, encoding="utf-8")
+    candidate = drafts.prepare_candidate(name, CODE)
+    io = _fake_operator(monkeypatch, name + " " + candidate.source_sha256)
+    monkeypatch.setattr(cli, "sys", io)
+    if from_mcp:
+        proposal = propose_studio_draft_for_review(name, CODE)
+        origin = ["--request-id", proposal["request_id"]]
+    else:
+        origin = ["--name", name]
+    assert cli.main(["review-save", *origin, "--source-file", str(source_file)]) == 0
+    output = capsys.readouterr().out
+    assert "immediately save one NEW research draft" in output
+    receipt = json.loads(output.splitlines()[-1])
+    assert receipt["saved"] is True
+    assert receipt["stage"] == "draft"
+    assert receipt["source_sha256"] == candidate.source_sha256
+    assert (generated_dir / (name + ".py")).read_bytes() == candidate.canonical_bytes
+    assert _lifecycle(name)["stage"] == "draft"
+    with get_db() as db:
+        rows = db.execute(
+            "SELECT state FROM studio_draft_approval_requests WHERE strategy=?", (name,)
+        ).fetchall()
+    assert [row["state"] for row in rows] == ["consumed"]
+    if from_mcp:
+        assert cli.main(["review-save", *origin, "--source-file", str(source_file)]) == 2
+        assert (generated_dir / (name + ".py")).read_bytes() == candidate.canonical_bytes
+
+
+@pytest.mark.parametrize("mode", ["deny", "mismatch", "noninteractive"])
+def test_review_save_fails_closed(monkeypatch, generated_dir, tmp_path, capsys, mode):
+    from scripts import studio_approved_draft as cli
+    from backend.chatgpt_draft_proposal_mcp import propose_studio_draft_for_review
+
+    name = "new_conversational_research"
+    proposal = propose_studio_draft_for_review(name, CODE)
+    source_file = tmp_path / "reviewed.py"
+    source_file.write_text(OTHER if mode == "mismatch" else CODE, encoding="utf-8")
+    io = _fake_operator(monkeypatch, "deny")
+    if mode == "noninteractive":
+        io.stdin = SimpleNamespace(isatty=lambda: False)
+    monkeypatch.setattr(cli, "sys", io)
+    assert cli.main([
+        "review-save", "--request-id", proposal["request_id"],
+        "--source-file", str(source_file),
+    ]) == 2
+    expected = {
+        "deny": "operator_approval_denied",
+        "mismatch": "source_fingerprint_mismatch",
+        "noninteractive": "interactive_operator_required",
+    }
+    assert expected[mode] in capsys.readouterr().out
+    assert _approval_state(proposal["request_id"])["state"] == "pending"
+    assert _lifecycle(name) is None
+    assert not list(generated_dir.iterdir())
+
+
+def test_review_save_local_noninteractive_creates_no_proposal(
+    monkeypatch, generated_dir, tmp_path, capsys
+):
+    from scripts import studio_approved_draft as cli
+
+    source_file = tmp_path / "reviewed.py"
+    source_file.write_text(CODE, encoding="utf-8")
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(
+        stdin=SimpleNamespace(isatty=lambda: False),
+        stdout=SimpleNamespace(isatty=lambda: True),
+    ))
+    assert cli.main([
+        "review-save", "--name", "new_conversational_research",
+        "--source-file", str(source_file),
+    ]) == 2
+    assert "interactive_operator_required" in capsys.readouterr().out
+    with get_db() as db:
+        assert db.execute("SELECT COUNT(*) FROM studio_draft_approval_requests").fetchone()[0] == 0
+    assert not list(generated_dir.iterdir())
