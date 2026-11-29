@@ -94,7 +94,7 @@ class ReviewInbox:
             )
 
 
-def main():
+def main(*, enable_cached_backtests=False):
     """Run on the operator's Windows desktop, not from a model's shell."""
     if os.environ.get("TRADEAGENT_ENABLE_DRAFT_PROPOSALS") != "1":
         raise SystemExit("BLOCKED: proposal_mcp_not_opted_in")
@@ -114,10 +114,13 @@ def main():
     root.geometry("900x650")
     inbox = ReviewInbox()
     server = uvicorn.Server(uvicorn.Config(
-        gateway.create_app(token, proposal_handler=inbox.submit),
+        gateway.create_app(token, proposal_handler=inbox.submit,
+                           enable_cached_backtests=enable_cached_backtests),
         host="127.0.0.1", port=8766, log_level="warning", access_log=False,
     ))
     worker = threading.Thread(target=server.run, daemon=True)
+    ready_label = ("Authenticated proposal + cached research gateway ready"
+                   if enable_cached_backtests else "Authenticated localhost gateway ready")
     heading = tk.StringVar(value="Starting local proposal gateway…")
     detail = tk.StringVar(value="Waiting for a proposal. Nothing will be saved automatically.")
     reviewed = tk.BooleanVar(value=False)
@@ -149,7 +152,7 @@ def main():
         refresh_buttons()
 
     def poll():
-        heading.set("Authenticated localhost gateway ready" if server.started and worker.is_alive()
+        heading.set(ready_label if server.started and worker.is_alive()
                     else "Gateway unavailable" if not worker.is_alive() else "Starting gateway…")
         item = inbox.current()
         if item is not displayed:
