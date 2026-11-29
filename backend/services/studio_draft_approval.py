@@ -155,6 +155,16 @@ def approve_from_local_console(request_id: str, reviewed_source: str) -> dict:
     if response != candidate.name + " " + candidate.source_sha256:
         raise DraftApprovalError("operator_approval_denied")
 
+    return _approve_reviewed_candidate(request_id, candidate)
+
+
+def _approve_reviewed_candidate(request_id: str, candidate: DraftCandidate) -> dict:
+    """Internal transition after independent local human review only.
+
+    Never register this function as an MCP/HTTP tool. Console and optional
+    native review-window callbacks are the only production callers.
+    """
+    request_id = _request_id(request_id)
     now = _now()
     try:
         with _write_transaction() as db:
