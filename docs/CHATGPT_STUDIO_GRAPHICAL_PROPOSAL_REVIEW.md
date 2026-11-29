@@ -37,4 +37,18 @@ The portable proposal plugin still does not carry authentication metadata. The c
 4. On success, the window reports the saved version-1 draft. The existing read-only catalog can check visibility. There is no MCP approval/save/status-write tool, and a pending response alone is not a save receipt. Never automatically retry after an uncertain commit.
 5. Close the window to stop this optional gateway; no source remains in the inbox after close/expiry. This is not a hardened boundary against arbitrary same-user local code execution or UI automation.
 
-No broker, backtest, order, strategy overwrite, or promotion is permitted. Backtesting is a separate upcoming conversational integration. Automated acceptance tests exercise the inbox callback and existing transaction in isolated storage; they do not attest actual native host authentication or graphical field operation.
+The default proposal session permits no broker, backtest, order, overwrite or promotion. An explicitly opted-in cached historical research session is described below. Automated acceptance tests exercise the inbox callback and existing transaction in isolated storage; they do not attest actual native host authentication or graphical field operation.
+
+
+## Optional conversational cached historical research (§42)
+
+After independently saving a draft, close the graphical gateway and Codex Desktop. From the repository root in the same conda environment run:
+
+```powershell
+python -m scripts.studio_proposal_native_auth configure --enable-backtests
+python -m scripts.studio_proposal_native_auth launch --enable-backtests
+```
+
+The second command remains running with the operator's review window. Open Codex normally when it reports **Authenticated proposal + cached research gateway ready**. The native user registration now allows exactly the proposal tool and `run_cached_studio_research_backtest`; the five-tool read-only plugin and default proposal-only mode remain unchanged. No plugin-owned authentication claim. Return to proposal-only by stopping both applications and running configure/launch without the flag.
+
+For one explicit historical research request, inspect the saved source with the read-only plugin first. Supply the exact saved name and SHA256, uppercase symbol, M1/M5/M15/M30/H1, 1000–5000 requested bars, `development_backtest` or `out_of_sample`, explicit fee/slippage/quoted spread in bps and percentage position size. Confirm the assumptions with the operator; costs are hypothetical until measured. Only a matching latest draft lifecycle and consumed independent review record qualify. The server reads the exact source snapshot and existing local SQLite cache (read-only connection); no fetch fallback. It filters bars whose assumed UTC open plus candle width exceeds fetch time or current time, requires at least 1000 retained observations, and returns actual bar count, UTC bounds, source/data hash, excluded count and existing engine metrics. Fewer bars than requested may be returned. The hash covers canonical retained cache rows, not independently attested broker feed or completion. Gaps remain; no filling. Windows may contain only a short historical sample. Development uses first 70%, holdout final 30%; the existing engine warms each selected window independently. Do not tune using holdout. Cache contents can change between runs; compare hashes. This is a single bounded simulation, not an optimizer; no lifecycle evidence is recorded, no source changes, broker connection or trades. The existing strategy subprocess policy is not a hardened OS sandbox. No per-backtest terminal command is required. The actual native tool call must still be verified after release. Profit factor, session/side breakdown and a frozen data snapshot are not delivered by this initial integration.
