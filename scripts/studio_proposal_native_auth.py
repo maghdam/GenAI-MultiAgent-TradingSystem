@@ -22,6 +22,7 @@ from backend.security import credential_store as store
 
 TARGET = "TradeAgent/MCP/local-proposal/bearer"
 NAME = "tradeagent-local-proposal"
+BACKTEST_TOOL = "run_cached_studio_research_backtest"
 URL = "http://127.0.0.1:8766/mcp"
 TOKEN_RE = re.compile(r"[a-f0-9]{64}\Z", re.ASCII)
 LEGACY = {
@@ -62,15 +63,19 @@ def helper_command():
     return f'"{paths[0]}" -I "{paths[1]}" headers'
 
 
-def prepare_config(raw: bytes, command: str) -> bytes:
+def prepare_config(raw: bytes, command: str, *, enable_cached_backtests=False) -> bytes:
     current = tomllib.loads(raw.decode("utf-8"))
     servers = current.get("mcp_servers", {})
     desired = {k: v for k, v in LEGACY.items() if k != "bearer_token_env_var"}
     desired["http_headers_helper"] = command
+    proposal_only = dict(desired)
+    if enable_cached_backtests:
+        desired["enabled_tools"] = [*LEGACY["enabled_tools"], BACKTEST_TOOL]
+    research_mode = {**proposal_only, "enabled_tools": [*LEGACY["enabled_tools"], BACKTEST_TOOL]}
     existing = servers.get(NAME)
     if existing == desired:
         return raw
-    if existing is not None and existing != LEGACY:
+    if existing is not None and existing not in (LEGACY, proposal_only, research_mode):
         raise SetupError("unexpected_existing_proposal_registration")
 
     assignment = "http_headers_helper = " + json.dumps(command, ensure_ascii=False)
@@ -79,7 +84,7 @@ def prepare_config(raw: bytes, command: str) -> bytes:
             "\n[mcp_servers." + NAME + "]\n"
             + 'url = "' + URL + '"\n'
             + assignment + "\n"
-            + 'enabled_tools = ["propose_studio_draft_for_review"]\n'
+            + "enabled_tools = " + json.dumps(desired["enabled_tools"]) + "\n"
             + 'default_tools_approval_mode = "prompt"\n'
         )
         updated = raw + suffix.encode("utf-8")
@@ -96,8 +101,16 @@ def prepare_config(raw: bytes, command: str) -> bytes:
         block = source[start:end]
         old = re.compile(r'(?m)^([ \t]*)bearer_token_env_var[ \t]*=[ \t]*"TRADEAGENT_PROPOSAL_MCP_TOKEN"[ \t]*(?=\r?$)')
         changed, count = old.subn(lambda m: m[1] + assignment, block)
-        if count != 1:
+        if existing == LEGACY:
+            if count != 1:
+                raise SetupError("unexpected_registration_format")
+        elif count != 0:
             raise SetupError("unexpected_registration_format")
+        if existing["enabled_tools"] != desired["enabled_tools"]:
+            lines = re.compile(r"(?m)^([ \t]*)enabled_tools[ \t]*=.*(?=\r?$)")
+            changed, count = lines.subn(lambda m: m[1] + "enabled_tools = " + json.dumps(desired["enabled_tools"]), changed)
+            if count != 1:
+                raise SetupError("unexpected_registration_format")
         updated = (source[:start] + changed + source[end:]).encode("utf-8")
 
     parsed = tomllib.loads(updated.decode("utf-8"))
@@ -108,11 +121,11 @@ def prepare_config(raw: bytes, command: str) -> bytes:
     return updated
 
 
-def configure(config: Path):
+def configure(config: Path, *, enable_cached_backtests=False):
     if not config.is_file() or config.is_symlink():
         raise SetupError("codex_config_unavailable")
     raw = config.read_bytes()
-    updated = prepare_config(raw, helper_command())
+    updated = prepare_config(raw, helper_command(), enable_cached_backtests=enable_cached_backtests)
     provision()  # only after validating the proposed config; never print token
     if updated != raw:
         backup = config.with_name(config.name + ".tradeagent-helper." + secrets.token_hex(8) + ".bak")
@@ -133,7 +146,11 @@ def configure(config: Path):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("configure", "headers", "launch", "revoke"))
+    parser.add_argument("--enable-backtests", action="store_true",
+                        help="Explicitly enable bounded cached historical research (configure/launch only)")
     args = parser.parse_args(argv)
+    if args.enable_backtests and args.action not in ("configure", "launch"):
+        parser.error("--enable-backtests requires configure or launch")
     try:
         if not store._is_windows():
             raise SetupError("windows_required")
@@ -145,7 +162,7 @@ def main(argv=None):
             print(json.dumps({"Authorization": "Bearer " + read_token()}))
         elif args.action == "configure":
             home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
-            configure(home / "config.toml")
+            configure(home / "config.toml", enable_cached_backtests=args.enable_backtests)
         elif args.action == "launch":
             # Only the gateway's own process receives the credential; Codex does
             # not need an inherited env variable.
@@ -153,7 +170,10 @@ def main(argv=None):
             os.environ["TRADEAGENT_ENABLE_DRAFT_PROPOSALS"] = "1"
             from scripts.studio_proposal_review_gui import main as gui
             try:
-                gui()
+                if args.enable_backtests:
+                    gui(enable_cached_backtests=True)
+                else:
+                    gui()
             finally:
                 os.environ.pop("TRADEAGENT_PROPOSAL_MCP_TOKEN", None)
                 os.environ.pop("TRADEAGENT_ENABLE_DRAFT_PROPOSALS", None)
