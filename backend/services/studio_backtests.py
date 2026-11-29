@@ -12,7 +12,6 @@ import pandas as pd
 from fastapi import HTTPException
 
 from backend.services.market_bar_validation import assess_market_bar_snapshot
-from backend.services.strategy_lifecycle import record_backtest
 from backend.services.strategy_sandbox import StrategySandboxError, run_strategy_source
 
 
@@ -782,6 +781,8 @@ def run_saved_strategy_backtest(
         spread_bps=spread_bps,
         position_size_pct=position_size_pct,
     )
+    from backend.services.strategy_lifecycle import record_backtest
+
     lifecycle = record_backtest(
         strategy=strategy,
         source=src,
@@ -818,6 +819,29 @@ def run_strategy_code_backtest(
     walk_forward_folds: int = 3,
 ):
     df, _ = data_fetcher.fetch_data(symbol, timeframe, num_bars)
+    return run_strategy_frame_backtest(
+        code=code, symbol=symbol, timeframe=timeframe, df=df,
+        fee_bps=fee_bps, slippage_bps=slippage_bps, spread_bps=spread_bps,
+        position_size_pct=position_size_pct, strategy_name=strategy_name,
+        validation_kind=validation_kind, walk_forward_folds=walk_forward_folds,
+    )
+
+
+def run_strategy_frame_backtest(
+    *,
+    code: str,
+    symbol: str,
+    timeframe: str,
+    df: pd.DataFrame,
+    fee_bps: float = 0.0,
+    slippage_bps: float = 0.0,
+    spread_bps: float = 0.0,
+    position_size_pct: float = 100.0,
+    strategy_name: str = "draft",
+    validation_kind: str = "development_backtest",
+    walk_forward_folds: int = 3,
+) -> dict:
+    """Run existing draft accounting on supplied bars without fetching or recording evidence."""
     df = _prepare_market_frame(df, timeframe)
     original_bars = len(df)
     requested_kind = str(validation_kind or "development_backtest").strip().lower()
