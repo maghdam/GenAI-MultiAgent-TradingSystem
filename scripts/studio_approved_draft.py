@@ -6,8 +6,9 @@ Procedure:
      (independent human types exact name + full source hash in a terminal)
   3. commit --request-id ID --name NEW --source-file reviewed.py
 
-No network gateway, backtest, broker, source execution, strategy promotion or
-orders. All field acceptance must use isolated pytest storage, not real saves.
+Alternatively, review-save completes the independent local approval and save
+in one operator-owned invocation, using a pending request or a new local proposal.
+No network gateway, backtest, broker, source execution, strategy promotion or orders.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from pathlib import Path
 
 from backend.services.studio_draft_approval import (
     DraftApprovalError,
+    approve_from_local_console,
     request_draft_approval,
 )
 from backend.services.studio_draft_create import (
@@ -37,6 +39,14 @@ def main(argv: list[str] | None = None) -> int:
         action.add_argument("--source-file", required=True, type=Path, help="Independently reviewed local source")
         if name == "commit":
             action.add_argument("--request-id", required=True, help="Human-approved proposal correlation ID")
+    review = actions.add_parser(
+        "review-save",
+        help="Independently review and save one new draft in this terminal",
+    )
+    origin = review.add_mutually_exclusive_group(required=True)
+    origin.add_argument("--name", help="Create a new local proposal for this name")
+    origin.add_argument("--request-id", help="Existing pending proposal correlation ID")
+    review.add_argument("--source-file", required=True, type=Path, help="Independently reviewed local source")
     args = parser.parse_args(argv)
 
     if not sys.stdin.isatty() or not sys.stdout.isatty():
@@ -58,8 +68,20 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.action == "propose":
             result = request_draft_approval(args.name, source)
-        else:
+        elif args.action == "commit":
             result = create_from_approved_local_request(args.request_id, args.name, source)
+        else:
+            # Use the same in-memory source for approval and commit. Never
+            # accept a model-supplied approval or re-read a changed file.
+            request_id = args.request_id
+            if request_id is None:
+                request_id = request_draft_approval(args.name, source)["request_id"]
+            print("REVIEW AND SAVE: successful approval will immediately save one NEW research draft.")
+            print("No overwrite, execution, backtest, broker connection or trade.")
+            approval = approve_from_local_console(request_id, source)
+            result = create_from_approved_local_request(
+                request_id, approval["strategy"], source
+            )
     except (DraftCreateError, DraftApprovalError) as exc:
         print("BLOCKED:", exc.code)
         return 2
