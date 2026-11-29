@@ -3103,9 +3103,9 @@ The operator used the supported desktop uninstall/reinstall process. The install
 
 ---
 
-## 38. Active next item — conversational strategy creation, single operator review/save workflow (2026-11-29)
+## 38. Released — conversational strategy creation, single operator review/save workflow (2026-11-29)
 
-**Status:** ✅ **Implementation verified** on operator Windows and exact implementation-head GitHub CI; final documentation-head CI and release pending. Live operator strategy-save demonstration and native plugin-owned authentication are not verified.
+**Status:** ✅ **Released and operator clean-synchronized** through PR #168, merge `818827612099dfe57ce5970c0230b245ad166400`. Final documentation head `a4aeed79ed12ed585dd943ffeb4250bd79157126` passed operator exact-head docs-only delta/diff/clean checks and GitHub CI #716 (both jobs success). Live operator strategy-save demonstration and native plugin-owned authentication are not verified.
 
 **Goal:** Deliver usable strategy creation from ChatGPT/Codex without requiring another standalone native-authentication diagnostics PR. Reuse the released canonical source policy, pending metadata ledger, independent console approval and transactional create-exclusive saver (§32–35). Add a single operator-owned `review-save` subcommand to `scripts/studio_approved_draft.py`: accept exactly one of a new name (local proposal fallback) or existing pending request ID (including a native MCP proposal), plus a separately reviewed source file. Read one bounded UTF-8 source snapshot, require interactive input/output, clearly warn that successful approval immediately saves one new research draft, call existing exact name/hash confirmation, then immediately commit the same snapshot through the existing one-time approval-bound service. Existing CLI subcommands and both MCP gateways remain unchanged. No model-driven approval, auto-execution, overwrite, backtest, broker, order, or trade.
 
@@ -3114,3 +3114,18 @@ The operator used the supported desktop uninstall/reinstall process. The install
 **Operator validation / work log (2026-11-29):** Windows operator fetched and switched to tracked `feat/studio-conversational-draft-workflow` at exact implementation HEAD `c4aef5d49570a5bce38f556fb4ce4ea18d1c9b3b`, confirmed the four expected file paths, and ran focused approved-draft, approval-ledger, draft-create and proposal-MCP tests: all executed tests passed, one skipped. `git diff --check origin/main...HEAD` passed and worktree remained clean. Independently verified GitHub Actions CI #715 (run 46251970635) for this implementation commit: Python 3.12 full backend tests and Node 22 frontend production build both succeeded. The local full suite was intentionally not repeated under the operator-approved streamlined workflow. Test storage was isolated; no actual strategy save, native proposal call, broker or backtest was part of this validation. Final evidence-only documentation delta and matching CI are required before merge; no repeated local full regression for that delta.
 
 **Next functional milestones:** (1) after this item is verified, research-only historical backtest submission and result retrieval, reusing existing Studio services with bounded execution and explicit operator control; (2) comparison, optimization and conversational research review; (3) separately authorized paper deployment, with live trading outside these milestones. Inspect each existing interface before implementing it; no automatic promotion or live orders.
+
+
+---
+
+## 39. Active next item — historical research backtesting and results (2026-11-29)
+
+**Status:** Implementation candidate; Windows focused and exact-head GitHub CI pending.
+
+**Baseline:** PR #168 merged and operator clean-synchronized main at `818827612099dfe57ce5970c0230b245ad166400`; final premerge CI #716 passed. No open PR at start. Postmerge CI is not independently visible through the available PR-filtered query; no claim of postmerge success.
+
+**Goal:** First usable, broker-independent historical backtest workflow for a saved research strategy. Add operator-owned `python -m scripts.studio_research_backtest`, accepting an exact saved name, instrument, supported timeframe, completed historical OHLC(V) CSV (200–5,000 bars, 2 MB maximum, strictly increasing timezone-aware timestamps), explicit cost and sizing assumptions, and development or holdout selection. Require trusted reviewed local source and explicit interactive operator confirmation. Return existing Studio metrics plus exact source/data file hashes and operator-provided provenance limitation as one JSON receipt for conversational analysis. Extract a supplied-frame entry point from the existing draft engine, preserving its accounting and window logic; defer data-fetcher broker imports until an actual data fetch and saved lifecycle import until the existing persistent saved backtest path. No new MCP tool, broker access, file save, lifecycle promotion, strategy optimization or trades. This is not a native remote backtest submission tool; the operator runs it locally and shares the receipt. Historical data must be supplied; do not invent actual results. Existing AST/subprocess restrictions are not a hardened OS security sandbox.
+
+**Acceptance:** Isolated end-to-end offline CLI tests with real existing engine on synthetic temporary bars, receipt hashes, development/holdout windows, no fetch or lifecycle changes, denied/malformed inputs; existing draft correctness, realism and methodology regression. Exact tracked clean branch and diff; GitHub full backend/frontend CI. Use streamlined evidence-only documentation delta and matching CI before merge, then clean-sync main. No real broker, strategy save, or live research backtest is required for automated validation.
+
+**Follow-up:** native conversational submission/retrieval remains to be integrated through a separately permissioned supported path after this local functional baseline; optimization/comparison and supervised paper deployment follow. Do not promote based on a single offline result.
