@@ -56,6 +56,48 @@ initial PR field testing.** Unit tests use temporary strategy paths and
 an isolated test SQLite database. Do not reuse the existing saved strategy
 names, and never send the underlying source or secrets to an MCP tool.
 
+## Conversational research draft workflow — one local review/save command
+
+The `review-save` subcommand is a convenience wrapper around the same
+independent approval and create-exclusive commit services. It is **not**
+an MCP save tool. Generate a candidate in ChatGPT or Codex, save its source
+to a separate local working file (not the generated-strategy directory),
+and independently inspect the entire file in an editor.
+
+For a new local proposal, use a unique strategy name in your own terminal:
+
+```powershell
+python -m scripts.studio_approved_draft review-save --name us30_research_v1 --source-file "C:\path\reviewed.py"
+```
+
+If the authenticated native proposal tool has actually returned a pending
+request ID for the same source, use that instead of making a duplicate request:
+
+```powershell
+python -m scripts.studio_approved_draft review-save --request-id <request-id> --source-file "C:\path\reviewed.py"
+```
+
+The two options are mutually exclusive. The command reads the source once,
+warns that successful approval immediately saves a new draft, and requires
+the operator to type the exact displayed name and SHA256 in an interactive
+console. It commits only the same approved source snapshot using the existing
+one-time approval transaction. Cancel or enter a wrong confirmation to stop
+before saving. An expired request requires a new proposal; an ambiguous commit
+requires manual reconciliation, not a blind retry.
+
+The local-name route needs no proposal gateway or plugin authentication;
+it does not prove native MCP attachment. For the MCP route, a real pending
+receipt is functional evidence of a successful tool request, but does not
+by itself establish plugin-owned credentials or registration uniqueness.
+Do not invoke the native proposal tool until explicitly authorized in a
+separate functional field demonstration. No model-driven approval, generic
+write endpoint, source execution, overwrite, backtest or trading is introduced.
+
+`review-save` creates a real saved research draft if approved. Initial
+automated validation uses isolated pytest storage only. A live demonstration
+requires a separate operator decision, a new disposable name and reviewed
+source. Do not run these examples as automatic tests.
+
 ## One transaction boundary
 
 The new `create_from_approved_local_request` path in
