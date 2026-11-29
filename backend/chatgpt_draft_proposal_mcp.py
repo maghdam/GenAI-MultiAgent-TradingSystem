@@ -1,9 +1,10 @@
-"""Opt-in, token-gated, LOCAL-ONLY MCP server for DRAFT PROPOSALS, not saving.
+"""Opt-in, token-gated, LOCAL-ONLY MCP server for proposals and optional research.
 
 This is an independent port and process from TradeAgent's five-tool
-unauthenticated read-only research gateway. It has exactly ONE MCP tool, which
+unauthenticated read-only research gateway. By default it has exactly ONE MCP tool, which
 creates only an unapproved §33 SQLite proposal record (name/hash/expiry).
-No HTTP/MCP tool is allowed to approve or commit an actual strategy.
+An explicitly opted-in graphical session also permits one bounded cached
+historical research tool. No HTTP/MCP tool may approve or commit a strategy.
 
 The transport gate protects HTTP requests; in-process Python/stdio do NOT
 confer this authentication boundary and must never be exported as a client.
