@@ -42,7 +42,4 @@ The server normally runs only after manual opt-in at 127.0.0.1:8766/mcp.
   Do not bypass authentication, use the generic Studio API or start a tunnel.
   Do not fall back to local shell commands or filesystem writes.
 
-After a pending response, the user must independently inspect the exact
-source in a trusted local editor and use the **existing operator-owned
-offline** §33 review and §34 commit workflow in a separate terminal. The
-assistant cannot act as the human approver or save the draft.
+After a pending response, if the operator independently started the optional local graphical review window (§40), direct the human to that window to inspect the complete displayed source and explicitly approve/save or discard. A pending receipt never proves a save. If graphical mode is not running, the existing operator-owned offline §33/34/38 terminal workflow remains available. The assistant must not operate the approval window, click confirmation, synthesize input, or call local approval/commit functions. Use the separate read-only catalog only to check whether the strategy is subsequently visible; do not equate catalog visibility with performance or trading eligibility.
