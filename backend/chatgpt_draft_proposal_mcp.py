@@ -61,8 +61,8 @@ def propose_studio_draft_for_review(strategy: str, source: str) -> dict:
     }
 
 
-def create_server(proposal_handler=None):
-    """Exactly one *proposal-only* tool; do not register any approval/save."""
+def create_server(proposal_handler=None, *, enable_cached_backtests=False):
+    """Default proposal-only; optional authenticated cache research, never approval/save."""
     # Optional SDK, never imported for normal TradeAgent server startup.
     from mcp.server.mcpserver import MCPServer
 
@@ -77,6 +77,11 @@ def create_server(proposal_handler=None):
 
         propose_studio_draft_for_review_gui.__name__ = "propose_studio_draft_for_review"
         server.tool()(propose_studio_draft_for_review_gui)
+    if enable_cached_backtests:
+        if proposal_handler is None:
+            raise ValueError("graphical_research_mode_required")
+        from backend.services.studio_cached_research import run_cached_studio_research_backtest
+        server.tool()(run_cached_studio_research_backtest)
     return server
 
 
@@ -140,10 +145,10 @@ class _TokenGate:
         await self._app(scope, receive, send)
 
 
-def create_app(token: str, *, proposal_handler=None):
+def create_app(token: str, *, proposal_handler=None, enable_cached_backtests=False):
     """Build an explicitly authenticated, independent loopback MCP ASGI app."""
     _validate_token(token)
-    server = create_server(proposal_handler)
+    server = create_server(proposal_handler, enable_cached_backtests=enable_cached_backtests)
     app = server.streamable_http_app(
         stateless_http=True,
         json_response=True,
