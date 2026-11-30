@@ -45,6 +45,7 @@ def cache(tmp_path, monkeypatch):
         db.executemany("INSERT INTO market_bars VALUES (?,?,?,?,?,?,?,?,?)", rows)
     monkeypatch.setattr(research, "STRATEGY_DIR", directory)
     monkeypatch.setattr(research, "SETTINGS", SimpleNamespace(db_path=database))
+    monkeypatch.setattr(research, "_FROZEN", None)
     return path, database
 
 
@@ -117,3 +118,89 @@ def test_exact_config_upgrade_and_revert():
         "propose_studio_draft_for_review", auth.BACKTEST_TOOL]
     assert auth.prepare_config(research_mode, command, enable_cached_backtests=True) == research_mode
     assert auth.prepare_config(research_mode, command) == default
+
+
+def test_frozen_dataset_survives_cache_change_and_strategy_comparison(cache):
+    path, database = cache
+    first = research.run_cached_studio_research_backtest(**REQUEST, freeze_data=True)
+    frozen_hash = first["frozen_data_sha256"]
+    assert frozen_hash == first["data_sha256"]
+    assert first["data_mode"] == "frozen"
+    assert first["frozen_data_lifetime"] == "gateway_process_only"
+
+    # A distinct independently reviewed strategy may use the same frozen data.
+    other_source = SOURCE.replace(b"Series(1,", b"Series(-1,")
+    other_hash = hashlib.sha256(other_source).hexdigest()
+    other = path.with_name("other.py")
+    other.write_bytes(other_source)
+    with sqlite3.connect(database) as db:
+        db.execute("INSERT INTO strategy_lifecycles VALUES ('other',1,?,'draft')", (other_hash,))
+        db.execute("INSERT INTO studio_draft_approval_requests VALUES ('other',?,'consumed')", (other_hash,))
+        db.execute("DELETE FROM market_bars")
+    before = database.read_bytes()
+
+    repeated = research.run_cached_studio_research_backtest(
+        **REQUEST, frozen_data_sha256=frozen_hash)
+    compared = research.run_cached_studio_research_backtest(
+        **{**REQUEST, "strategy": "other", "source_sha256": other_hash},
+        frozen_data_sha256=frozen_hash)
+    assert repeated == first
+    assert compared["data_sha256"] == first["data_sha256"]
+    assert compared["source_sha256"] == other_hash
+    assert compared["metrics"]["Data Start"] == first["metrics"]["Data Start"]
+    assert compared["metrics"]["Data End"] == first["metrics"]["Data End"]
+    assert compared["metrics"]["Selected Bars"] == first["metrics"]["Selected Bars"]
+    assert database.read_bytes() == before
+    assert path.read_bytes() == SOURCE
+    assert other.read_bytes() == other_source
+    with pytest.raises(research.ResearchBlocked, match="insufficient_cached_historical_bars"):
+        research.run_cached_studio_research_backtest(**REQUEST)
+
+
+def test_frozen_data_denials_and_no_silent_replacement(cache, monkeypatch):
+    first = research.run_cached_studio_research_backtest(**REQUEST, freeze_data=True)
+    fingerprint = first["data_sha256"]
+    pinned = research._FROZEN
+
+    def forbidden(**kwargs):
+        pytest.fail("execution must not happen")
+
+    monkeypatch.setattr(research, "run_strategy_frame_backtest", forbidden)
+    with pytest.raises(research.ResearchBlocked, match="frozen_data_already_exists"):
+        research.run_cached_studio_research_backtest(**REQUEST, freeze_data=True)
+    with pytest.raises(research.ResearchBlocked, match="frozen_data_unavailable"):
+        research.run_cached_studio_research_backtest(**REQUEST, frozen_data_sha256="b"*64)
+    for changed in ({"symbol": "EURUSD"}, {"timeframe": "M15"}, {"num_bars": 1500}):
+        with pytest.raises(research.ResearchBlocked, match="frozen_data_market_mismatch"):
+            research.run_cached_studio_research_backtest(
+                **{**REQUEST, **changed}, frozen_data_sha256=fingerprint)
+    with pytest.raises(research.ResearchBlocked, match="invalid_frozen_data_request"):
+        research.run_cached_studio_research_backtest(
+            **REQUEST, freeze_data=True, frozen_data_sha256=fingerprint)
+    assert research._FROZEN is pinned
+
+
+def test_reuse_rechecks_source_and_approval(cache, monkeypatch):
+    first = research.run_cached_studio_research_backtest(**REQUEST, freeze_data=True)
+    fingerprint = first["data_sha256"]
+    path, database = cache
+    path.write_bytes(SOURCE + b"# modified\\n")
+    with pytest.raises(research.ResearchBlocked, match="saved_source_hash_mismatch"):
+        research.run_cached_studio_research_backtest(**REQUEST, frozen_data_sha256=fingerprint)
+    path.write_bytes(SOURCE)
+    with sqlite3.connect(database) as db:
+        db.execute("DELETE FROM studio_draft_approval_requests")
+    with pytest.raises(research.ResearchBlocked, match="independently_reviewed_source_required"):
+        research.run_cached_studio_research_backtest(**REQUEST, frozen_data_sha256=fingerprint)
+
+
+def test_failed_run_does_not_pin_dataset(cache, monkeypatch):
+    def fail(**kwargs):
+        raise RuntimeError("engine failure")
+
+    monkeypatch.setattr(research, "run_strategy_frame_backtest", fail)
+    with pytest.raises(research.ResearchBlocked, match="cached_research_backtest_failed"):
+        research.run_cached_studio_research_backtest(**REQUEST, freeze_data=True)
+    assert research._FROZEN is None
+    with pytest.raises(research.ResearchBlocked, match="frozen_data_unavailable"):
+        research.run_cached_studio_research_backtest(**REQUEST, frozen_data_sha256="a"*64)
