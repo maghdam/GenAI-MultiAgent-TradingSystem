@@ -102,6 +102,9 @@ def test_research_opt_in_inventory():
     assert {t.name for t in default} == {"propose_studio_draft_for_review"}
     enabled = asyncio.run(gateway.create_server(propose, enable_cached_backtests=True).list_tools())
     assert {t.name for t in enabled} == {"propose_studio_draft_for_review", auth.BACKTEST_TOOL}
+    schema = next(t.input_schema for t in enabled if t.name == auth.BACKTEST_TOOL)
+    assert {"freeze_data", "frozen_data_sha256"} <= set(schema["properties"])
+    assert not {"freeze_data", "frozen_data_sha256"} & set(schema.get("required", []))
     with pytest.raises(ValueError, match="graphical_research_mode_required"):
         gateway.create_server(enable_cached_backtests=True)
 
@@ -204,3 +207,19 @@ def test_failed_run_does_not_pin_dataset(cache, monkeypatch):
     assert research._FROZEN is None
     with pytest.raises(research.ResearchBlocked, match="frozen_data_unavailable"):
         research.run_cached_studio_research_backtest(**REQUEST, frozen_data_sha256="a"*64)
+
+
+def test_frozen_frame_is_independent_and_holdout_explicit(cache):
+    first = research.run_cached_studio_research_backtest(**REQUEST, freeze_data=True)
+    pinned = research._FROZEN
+    scratch = pinned.frame()
+    original = scratch.iloc[0, 0]
+    scratch.iloc[0, 0] = 1
+    assert pinned.frame().iloc[0, 0] == original
+    assert first["metrics"]["Selected Bars"] == 700
+    holdout = research.run_cached_studio_research_backtest(
+        **{**REQUEST, "validation_kind": "out_of_sample"},
+        frozen_data_sha256=pinned.sha256)
+    assert holdout["metrics"]["Selected Bars"] == 300
+    assert holdout["metrics"]["Data Start"] > first["metrics"]["Data End"]
+    assert holdout["data_sha256"] == first["data_sha256"]
