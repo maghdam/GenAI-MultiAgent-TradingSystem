@@ -610,6 +610,18 @@ def init_db() -> None:
             ON studio_draft_approval_requests(state, expires_at_epoch)
             """
         )
+        # Delegated chat-session saves have distinct provenance. They never
+        # manufacture an independently reviewed/consumed approval record.
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_chat_draft_saves (
+                strategy TEXT PRIMARY KEY,
+                source_sha256 TEXT NOT NULL,
+                version INTEGER NOT NULL CHECK(version = 1),
+                created_at TEXT NOT NULL
+            )
+            """
+        )
         db.commit()
 
 

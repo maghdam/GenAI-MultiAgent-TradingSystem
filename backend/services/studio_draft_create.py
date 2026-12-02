@@ -1,8 +1,9 @@
-"""Independent local-console approval for creating a NEW Strategy Studio draft.
+"""Create-only Strategy Studio draft persistence.
 
-Deliberately not an HTTP endpoint, MCP tool or broker action. A model-supplied
-approval string cannot authorize a write through the existing Read-only plugin.
-The trusted operator runs the CLI from a separate interactive Windows terminal.
+Independent console/graphical review remains available. A separately opted-in
+authenticated research session can delegate new draft saves to its native
+client, with distinct provenance and no independent-approval claim. Nothing
+here authorizes broker operations, promotion or strategy execution.
 """
 
 from __future__ import annotations
@@ -90,7 +91,8 @@ def _same_created_file(path: Path, identity: tuple[int, int] | None) -> bool:
 
 
 def _create_exclusively(
-    candidate: DraftCandidate, *, approved_request_id: str | None = None
+    candidate: DraftCandidate, *, approved_request_id: str | None = None,
+    chat_session: bool = False,
 ) -> dict:
     """Atomically create the file, then commit one draft lifecycle row.
 
@@ -99,8 +101,9 @@ def _create_exclusively(
     If COMMIT may have occurred, retain the file and require manual
     reconciliation; never blindly retry or remove a potentially saved draft.
     """
-    # Extra approval checks are relevant only to the new offline bound-save
-    # path. The released §32 human-confirmed CLI keeps its existing behavior.
+    if chat_session and approved_request_id is not None:
+        raise DraftCreateError("conflicting_save_modes")
+    # Keep the independent bound-save path separate from delegated chat.
     # Import here to avoid a module-initialization cycle.
     approvals = None
     if approved_request_id is not None:
@@ -175,6 +178,13 @@ def _create_exclusively(
                         now,
                     ),
                 )
+                if chat_session:
+                    db.execute(
+                        """INSERT INTO studio_chat_draft_saves
+                           (strategy, source_sha256, version, created_at)
+                           VALUES (?, ?, 1, ?)""",
+                        (candidate.name, candidate.source_sha256, now),
+                    )
                 if approvals is not None:
                     try:
                         approvals._verify_consumed_before_commit(
@@ -261,3 +271,36 @@ def create_from_approved_local_request(request_id: str, name: str, source: str) 
     """
     candidate = prepare_candidate(name, source)
     return _create_exclusively(candidate, approved_request_id=request_id)
+
+
+def save_studio_chat_draft(strategy: str, source: str, expected_source_sha256: str) -> dict:
+    """Create a NEW draft only in the operator-opted-in native chat research session.
+
+    First show the complete source, validate it with the read-only preflight,
+    and obtain the user's explicit chat confirmation of the name and exact
+    fingerprint. Use the client's tool approval prompt if presented. Never
+    infer approval from a proposal or silently change the source.
+
+    The authenticated session delegates draft creation to its client. This
+    server cannot independently attest a human chat message or host click.
+    No independent-approval record is created. No overwrites, strategy
+    execution, backtest, broker action, promotion or trade.
+    """
+    import unicodedata
+
+    try:
+        candidate = prepare_candidate(strategy, source)
+        if (type(expected_source_sha256) is not str
+            or candidate.source_sha256 != expected_source_sha256):
+            raise DraftCreateError("source_fingerprint_mismatch")
+        if any(unicodedata.category(ch).startswith("C") and ch not in "\n\t"
+               for ch in candidate.canonical_bytes.decode("utf-8")):
+            raise DraftCreateError("source_display_controls")
+        result = _create_exclusively(candidate, chat_session=True)
+    except DraftCreateError as exc:
+        raise ValueError(exc.code) from None
+    return {
+        **result,
+        "save_mode": "delegated_chat_research",
+        "independent_human_review_attested": False,
+    }
