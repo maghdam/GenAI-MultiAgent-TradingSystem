@@ -63,7 +63,8 @@ def _utc(value, *, allow_naive=False):
     return dt.astimezone(UTC)
 
 
-def _snapshot(strategy, source_sha256, symbol, timeframe, num_bars, *, frozen=None):
+def _snapshot(strategy, source_sha256, symbol, timeframe, num_bars, *, frozen=None,
+              allow_chat_drafts=False):
     path = STRATEGY_DIR / (strategy + ".py")
     if STRATEGY_DIR.is_symlink() or path.is_symlink() or not path.is_file():
         raise ResearchBlocked("saved_source_unavailable")
@@ -95,12 +96,22 @@ def _snapshot(strategy, source_sha256, symbol, timeframe, num_bars, *, frozen=No
                WHERE strategy=? AND source_sha256=? AND state='consumed'
                LIMIT 1""", (strategy, source_sha256)
         ).fetchone()
+        review_mode = "independent_local_review"
         if not reviewed:
-            raise ResearchBlocked("independently_reviewed_source_required")
+            if not allow_chat_drafts:
+                raise ResearchBlocked("independently_reviewed_source_required")
+            chat_saved = db.execute(
+                """SELECT 1 FROM studio_chat_draft_saves
+                   WHERE strategy=? AND source_sha256=? AND version=?""",
+                (strategy, source_sha256, lifecycle[0]),
+            ).fetchone()
+            if not chat_saved:
+                raise ResearchBlocked("approved_or_delegated_draft_required")
+            review_mode = "delegated_chat_research"
         if frozen is not None:
             # Recheck source and review/lifecycle on every run, even if cache
             # rows have subsequently been deleted or replaced.
-            return source, lifecycle[0], frozen
+            return source, lifecycle[0], frozen, review_mode
         rows = db.execute(
             """SELECT bar_time, open, high, low, close, volume, fetched_at
                FROM market_bars WHERE symbol=? AND timeframe=?
@@ -134,14 +145,15 @@ def _snapshot(strategy, source_sha256, symbol, timeframe, num_bars, *, frozen=No
     canonical = json.dumps(records, separators=(",", ":"), allow_nan=False).encode()
     dataset = FrozenDataset(symbol, timeframe, num_bars, canonical,
                             hashlib.sha256(canonical).hexdigest(), excluded)
-    return source, lifecycle[0], dataset
+    return source, lifecycle[0], dataset, review_mode
 
 
-def run_cached_studio_research_backtest(
+def _run_cached_studio_research_backtest(
     strategy: str, source_sha256: str, symbol: str, timeframe: str,
     num_bars: int, validation_kind: str, fee_bps: float, slippage_bps: float,
     spread_bps: float, position_size_pct: float,
     freeze_data: bool = False, frozen_data_sha256: str | None = None,
+    *, allow_chat_drafts: bool = False,
 ) -> dict:
     """Run one simulation of a reviewed, hash-bound saved draft using local cache only.
 
@@ -184,8 +196,9 @@ def run_cached_studio_research_backtest(
                 raise ResearchBlocked("frozen_data_unavailable")
             if (frozen.symbol, frozen.timeframe, frozen.requested_bars) != (symbol, timeframe, num_bars):
                 raise ResearchBlocked("frozen_data_market_mismatch")
-        source, version, dataset = _snapshot(
-            strategy, source_sha256, symbol, timeframe, num_bars, frozen=frozen)
+        source, version, dataset, review_mode = _snapshot(
+            strategy, source_sha256, symbol, timeframe, num_bars, frozen=frozen,
+            allow_chat_drafts=allow_chat_drafts)
         frame = dataset.frame()
         metrics = run_strategy_frame_backtest(
             code=source, symbol=symbol, timeframe=timeframe, df=frame,
@@ -196,6 +209,8 @@ def run_cached_studio_research_backtest(
         result = {
             "status": "completed", "strategy": strategy, "lifecycle_version": version,
             "source_sha256": source_sha256, "data_sha256": dataset.sha256,
+            "draft_review_mode": review_mode,
+            "independent_human_review_attested": review_mode == "independent_local_review",
             "data_mode": "frozen" if frozen is not None or freeze_data else "current_cache",
             "frozen_data_sha256": dataset.sha256 if frozen is not None or freeze_data else None,
             "frozen_data_lifetime": "gateway_process_only" if frozen is not None or freeze_data else None,
@@ -219,3 +234,28 @@ def run_cached_studio_research_backtest(
         raise ResearchBlocked("cached_research_backtest_failed") from None
     finally:
         _LOCK.release()
+
+
+def make_cached_research_tool(*, allow_chat_drafts=False):
+    """Bind the permitted save provenance to server configuration, not tool input."""
+    def run_cached_studio_research_backtest(
+        strategy: str, source_sha256: str, symbol: str, timeframe: str,
+        num_bars: int, validation_kind: str, fee_bps: float, slippage_bps: float,
+        spread_bps: float, position_size_pct: float,
+        freeze_data: bool = False, frozen_data_sha256: str | None = None,
+    ) -> dict:
+        return _run_cached_studio_research_backtest(
+            strategy, source_sha256, symbol, timeframe, num_bars, validation_kind,
+            fee_bps, slippage_bps, spread_bps, position_size_pct, freeze_data,
+            frozen_data_sha256, allow_chat_drafts=allow_chat_drafts,
+        )
+
+    run_cached_studio_research_backtest.__doc__ = (
+        _run_cached_studio_research_backtest.__doc__
+        + (" This opted-in session also accepts matching delegated chat saves; "
+           "these are not independently reviewed." if allow_chat_drafts else "")
+    )
+    return run_cached_studio_research_backtest
+
+
+run_cached_studio_research_backtest = make_cached_research_tool()
