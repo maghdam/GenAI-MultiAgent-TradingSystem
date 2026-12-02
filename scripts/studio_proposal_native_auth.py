@@ -24,6 +24,7 @@ TARGET = "TradeAgent/MCP/local-proposal/bearer"
 NAME = "tradeagent-local-proposal"
 BACKTEST_TOOL = "run_cached_studio_research_backtest"
 CHAT_DRAFT_TOOL = "save_studio_chat_draft"
+FULL_SOURCE_TOOL = "get_studio_research_source"
 URL = "http://127.0.0.1:8766/mcp"
 TOKEN_RE = re.compile(r"[a-f0-9]{64}\Z", re.ASCII)
 LEGACY = {
@@ -65,7 +66,9 @@ def helper_command():
 
 
 def prepare_config(raw: bytes, command: str, *, enable_cached_backtests=False,
-                   enable_chat_drafts=False) -> bytes:
+                   enable_chat_drafts=False, enable_full_source=False) -> bytes:
+    if enable_full_source and not enable_chat_drafts:
+        raise SetupError("full_source_requires_chat_research_mode")
     if enable_chat_drafts and not enable_cached_backtests:
         raise SetupError("chat_research_mode_requires_backtests")
     current = tomllib.loads(raw.decode("utf-8"))
@@ -75,14 +78,17 @@ def prepare_config(raw: bytes, command: str, *, enable_cached_backtests=False,
     proposal_only = dict(desired)
     research_mode = {**proposal_only, "enabled_tools": [*LEGACY["enabled_tools"], BACKTEST_TOOL]}
     chat_mode = {**proposal_only, "enabled_tools": [CHAT_DRAFT_TOOL, BACKTEST_TOOL]}
-    if enable_chat_drafts:
+    full_source_mode = {**chat_mode, "enabled_tools": [CHAT_DRAFT_TOOL, BACKTEST_TOOL, FULL_SOURCE_TOOL]}
+    if enable_full_source:
+        desired = full_source_mode
+    elif enable_chat_drafts:
         desired = chat_mode
     elif enable_cached_backtests:
         desired = research_mode
     existing = servers.get(NAME)
     if existing == desired:
         return raw
-    if existing is not None and existing not in (LEGACY, proposal_only, research_mode, chat_mode):
+    if existing is not None and existing not in (LEGACY, proposal_only, research_mode, chat_mode, full_source_mode):
         raise SetupError("unexpected_existing_proposal_registration")
 
     assignment = "http_headers_helper = " + json.dumps(command, ensure_ascii=False)
@@ -128,12 +134,14 @@ def prepare_config(raw: bytes, command: str, *, enable_cached_backtests=False,
     return updated
 
 
-def configure(config: Path, *, enable_cached_backtests=False, enable_chat_drafts=False):
+def configure(config: Path, *, enable_cached_backtests=False, enable_chat_drafts=False,
+              enable_full_source=False):
     if not config.is_file() or config.is_symlink():
         raise SetupError("codex_config_unavailable")
     raw = config.read_bytes()
     updated = prepare_config(raw, helper_command(), enable_cached_backtests=enable_cached_backtests,
-                             enable_chat_drafts=enable_chat_drafts)
+                             enable_chat_drafts=enable_chat_drafts,
+                             enable_full_source=enable_full_source)
     provision()  # only after validating the proposed config; never print token
     if updated != raw:
         backup = config.with_name(config.name + ".tradeagent-helper." + secrets.token_hex(8) + ".bak")
@@ -158,11 +166,15 @@ def main(argv=None):
                         help="Explicitly enable bounded cached historical research (configure/launch only)")
     parser.add_argument("--chat-drafts", action="store_true",
                         help="Delegate create-only draft saves to authenticated Codex chat; no review window")
+    parser.add_argument("--full-source", action="store_true",
+                        help="Opt in to exact unredacted research-draft source disclosure")
     args = parser.parse_args(argv)
     if args.enable_backtests and args.action not in ("configure", "launch"):
         parser.error("--enable-backtests requires configure or launch")
     if args.chat_drafts and (not args.enable_backtests or args.action not in ("configure", "launch")):
         parser.error("--chat-drafts requires configure/launch with --enable-backtests")
+    if args.full_source and not args.chat_drafts:
+        parser.error("--full-source requires --chat-drafts")
     try:
         if not store._is_windows():
             raise SetupError("windows_required")
@@ -175,7 +187,7 @@ def main(argv=None):
         elif args.action == "configure":
             home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
             configure(home / "config.toml", enable_cached_backtests=args.enable_backtests,
-                      enable_chat_drafts=args.chat_drafts)
+                      enable_chat_drafts=args.chat_drafts, enable_full_source=args.full_source)
         elif args.action == "launch":
             # Only the gateway's own process receives the credential; Codex does
             # not need an inherited env variable.
@@ -185,7 +197,10 @@ def main(argv=None):
                 if args.chat_drafts:
                     from backend.chatgpt_draft_proposal_mcp import launch_chat_research
 
-                    launch_chat_research(os.environ["TRADEAGENT_PROPOSAL_MCP_TOKEN"])
+                    if args.full_source:
+                        launch_chat_research(os.environ["TRADEAGENT_PROPOSAL_MCP_TOKEN"], enable_full_source=True)
+                    else:
+                        launch_chat_research(os.environ["TRADEAGENT_PROPOSAL_MCP_TOKEN"])
                 else:
                     from scripts.studio_proposal_review_gui import main as gui
 
