@@ -8,6 +8,7 @@ import re
 import sqlite3
 import threading
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -29,6 +30,28 @@ class ResearchBlocked(ValueError):
     """Fixed public reason, never a source/path/exception dump."""
 
 
+@dataclass(frozen=True)
+class FrozenDataset:
+    symbol: str
+    timeframe: str
+    requested_bars: int
+    canonical: bytes
+    sha256: str
+    excluded: int
+
+    def frame(self):
+        # Construct a fresh independent frame for every engine invocation.
+        records = json.loads(self.canonical)
+        df = pd.DataFrame(records, columns=["time", "open", "high", "low", "close", "volume"])
+        df.index = pd.to_datetime(df.pop("time"), utc=True)
+        return df
+
+
+# One immutable bounded dataset in this explicitly started gateway process.
+# Never silently replace it. Restarting the gateway intentionally clears it.
+_FROZEN: FrozenDataset | None = None
+
+
 def _utc(value, *, allow_naive=False):
     if not isinstance(value, str):
         raise ResearchBlocked("invalid_cache_timestamp")
@@ -40,7 +63,7 @@ def _utc(value, *, allow_naive=False):
     return dt.astimezone(UTC)
 
 
-def _snapshot(strategy, source_sha256, symbol, timeframe, num_bars):
+def _snapshot(strategy, source_sha256, symbol, timeframe, num_bars, *, frozen=None):
     path = STRATEGY_DIR / (strategy + ".py")
     if STRATEGY_DIR.is_symlink() or path.is_symlink() or not path.is_file():
         raise ResearchBlocked("saved_source_unavailable")
@@ -74,6 +97,10 @@ def _snapshot(strategy, source_sha256, symbol, timeframe, num_bars):
         ).fetchone()
         if not reviewed:
             raise ResearchBlocked("independently_reviewed_source_required")
+        if frozen is not None:
+            # Recheck source and review/lifecycle on every run, even if cache
+            # rows have subsequently been deleted or replaced.
+            return source, lifecycle[0], frozen
         rows = db.execute(
             """SELECT bar_time, open, high, low, close, volume, fetched_at
                FROM market_bars WHERE symbol=? AND timeframe=?
@@ -105,22 +132,28 @@ def _snapshot(strategy, source_sha256, symbol, timeframe, num_bars):
     if len(records) < MIN_BARS:
         raise ResearchBlocked("insufficient_cached_historical_bars")
     canonical = json.dumps(records, separators=(",", ":"), allow_nan=False).encode()
-    df = pd.DataFrame(records, columns=["time", "open", "high", "low", "close", "volume"])
-    df.index = pd.to_datetime(df.pop("time"), utc=True)
-    return source, df, lifecycle[0], hashlib.sha256(canonical).hexdigest(), excluded
+    dataset = FrozenDataset(symbol, timeframe, num_bars, canonical,
+                            hashlib.sha256(canonical).hexdigest(), excluded)
+    return source, lifecycle[0], dataset
 
 
 def run_cached_studio_research_backtest(
     strategy: str, source_sha256: str, symbol: str, timeframe: str,
     num_bars: int, validation_kind: str, fee_bps: float, slippage_bps: float,
     spread_bps: float, position_size_pct: float,
+    freeze_data: bool = False, frozen_data_sha256: str | None = None,
 ) -> dict:
     """Run one simulation of a reviewed, hash-bound saved draft using local cache only.
 
     Requires explicit operator-requested assumptions, 1000–5000 requested bars,
     development_backtest or out_of_sample. Costs are assumptions, not quotes.
     No strategy writes, lifecycle evidence, broker access or trading.
+    With explicit operator consent, freeze_data=True pins the successful run's
+    dataset in RAM. Reuse only by exact frozen_data_sha256 and identical market,
+    timeframe and requested count. One dataset per gateway lifetime. No fallback
+    or replacement on mismatch. Neither option evaluates holdout automatically.
     """
+    global _FROZEN
     if (type(strategy) is not str or not re.fullmatch(r"[a-z0-9_-]{1,64}", strategy)
         or type(source_sha256) is not str or not re.fullmatch(r"[a-f0-9]{64}", source_sha256)
         or type(symbol) is not str or not re.fullmatch(r"[A-Z0-9._-]{2,32}", symbol)
@@ -134,11 +167,26 @@ def run_cached_studio_research_backtest(
     if (type(position_size_pct) not in (int, float) or not math.isfinite(position_size_pct)
         or not 0 < position_size_pct <= 100):
         raise ResearchBlocked("invalid_position_size")
+    if (type(freeze_data) is not bool
+        or (frozen_data_sha256 is not None and
+            (type(frozen_data_sha256) is not str or not re.fullmatch(r"[a-f0-9]{64}", frozen_data_sha256)))
+        or (freeze_data and frozen_data_sha256 is not None)):
+        raise ResearchBlocked("invalid_frozen_data_request")
     if not _LOCK.acquire(blocking=False):
         raise ResearchBlocked("research_backtest_busy")
     try:
-        source, frame, version, data_hash, excluded = _snapshot(
-            strategy, source_sha256, symbol, timeframe, num_bars)
+        frozen = None
+        if freeze_data and _FROZEN is not None:
+            raise ResearchBlocked("frozen_data_already_exists")
+        if frozen_data_sha256 is not None:
+            frozen = _FROZEN
+            if frozen is None or frozen.sha256 != frozen_data_sha256:
+                raise ResearchBlocked("frozen_data_unavailable")
+            if (frozen.symbol, frozen.timeframe, frozen.requested_bars) != (symbol, timeframe, num_bars):
+                raise ResearchBlocked("frozen_data_market_mismatch")
+        source, version, dataset = _snapshot(
+            strategy, source_sha256, symbol, timeframe, num_bars, frozen=frozen)
+        frame = dataset.frame()
         metrics = run_strategy_frame_backtest(
             code=source, symbol=symbol, timeframe=timeframe, df=frame,
             strategy_name=strategy, validation_kind=validation_kind,
@@ -147,9 +195,12 @@ def run_cached_studio_research_backtest(
         )
         result = {
             "status": "completed", "strategy": strategy, "lifecycle_version": version,
-            "source_sha256": source_sha256, "data_sha256": data_hash,
+            "source_sha256": source_sha256, "data_sha256": dataset.sha256,
+            "data_mode": "frozen" if frozen is not None or freeze_data else "current_cache",
+            "frozen_data_sha256": dataset.sha256 if frozen is not None or freeze_data else None,
+            "frozen_data_lifetime": "gateway_process_only" if frozen is not None or freeze_data else None,
             "requested_bars": num_bars, "observed_bars": len(frame),
-            "excluded_potentially_incomplete_bars": excluded,
+            "excluded_potentially_incomplete_bars": dataset.excluded,
             "data_start_utc": frame.index[0].isoformat(),
             "data_end_utc": frame.index[-1].isoformat(),
             "data_provenance": "local_market_bars_cache_only_unverified_feed_and_bar_convention",
@@ -159,6 +210,8 @@ def run_cached_studio_research_backtest(
                        "Cache gaps, origin and bar labels not independently verified. No broker, orders or promotion.",
         }
         json.dumps(result, allow_nan=False)
+        if freeze_data:
+            _FROZEN = dataset
         return result
     except ResearchBlocked:
         raise
