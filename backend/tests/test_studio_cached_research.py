@@ -1,6 +1,7 @@
 """Cache-only authenticated research: no actual broker, user files or vault."""
 import asyncio
 import hashlib
+import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -223,3 +224,159 @@ def test_frozen_frame_is_independent_and_holdout_explicit(cache):
     assert holdout["metrics"]["Selected Bars"] == 300
     assert holdout["metrics"]["Data Start"] > first["metrics"]["Data End"]
     assert holdout["data_sha256"] == first["data_sha256"]
+
+
+def test_archive_replay_after_restart_and_cache_deletion(cache, monkeypatch):
+    source, database = cache
+    before = database.read_bytes()
+    first = research.run_cached_studio_research_backtest(**REQUEST, archive_data=True)
+    assert first["data_mode"] == "archived"
+    assert first["archive_schema"] == research.ARCHIVE_SCHEMA
+    assert first["archive_lifetime"] == "local_persistent_file"
+    assert first["frozen_data_sha256"] is None
+    archive_id = first["archive_sha256"]
+    root = database.parent / "research_snapshots"
+    path = root / (archive_id + ".json")
+    raw = path.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == archive_id
+    payload = json.loads(raw)
+    assert payload["data_sha256"] == first["data_sha256"]
+    assert len(payload["rows"]) == 1000
+    assert first["metrics"]["Selected Bars"] == 700
+    assert database.read_bytes() == before
+    assert source.read_bytes() == SOURCE
+    # Identical capture reuses the file without replacing it.
+    mtime = path.stat().st_mtime_ns
+    assert research.run_cached_studio_research_backtest(**REQUEST, archive_data=True) == first
+    assert path.stat().st_mtime_ns == mtime
+    assert list(root.iterdir()) == [path]
+
+    # Simulate a fresh gateway with no RAM pin or cached candles.
+    monkeypatch.setattr(research, "_FROZEN", None)
+    with sqlite3.connect(database) as db:
+        db.execute("DELETE FROM market_bars")
+    before = database.read_bytes()
+    repeated = research.run_cached_studio_research_backtest(**REQUEST, archive_sha256=archive_id)
+    assert repeated == first
+    assert research._FROZEN is None
+    assert database.read_bytes() == before
+    assert path.read_bytes() == raw
+    assert source.read_bytes() == SOURCE
+
+
+def test_archive_existing_ram_pin_without_replacement(cache):
+    first = research.run_cached_studio_research_backtest(**REQUEST, freeze_data=True)
+    pin = research._FROZEN
+    with sqlite3.connect(cache[1]) as db:
+        db.execute("DELETE FROM market_bars")
+    saved = research.run_cached_studio_research_backtest(
+        **REQUEST, frozen_data_sha256=first["data_sha256"], archive_data=True)
+    assert saved["data_mode"] == "frozen"
+    assert saved["archive_sha256"]
+    assert saved["metrics"] == first["metrics"]
+    assert research._FROZEN is pin
+    restored = research.run_cached_studio_research_backtest(
+        **REQUEST, archive_sha256=saved["archive_sha256"])
+    assert restored["data_sha256"] == first["data_sha256"]
+    assert restored["metrics"] == first["metrics"]
+    assert restored["data_mode"] == "archived"
+    assert restored["frozen_data_sha256"] is None
+    assert research._FROZEN is pin
+
+
+def test_archive_denies_invalid_missing_tampered_and_mismatched_without_fallback(cache, monkeypatch):
+    first = research.run_cached_studio_research_backtest(**REQUEST, archive_data=True)
+    aid = first["archive_sha256"]
+    path = cache[1].parent / "research_snapshots" / (aid + ".json")
+    raw = path.read_bytes()
+    monkeypatch.setattr(research, "run_strategy_frame_backtest",
+                        lambda **kwargs: pytest.fail("must fail before execution"))
+    for changes in (
+        {"archive_sha256": "../bad"}, {"archive_data": 1},
+        {"archive_sha256": aid, "archive_data": True},
+        {"archive_sha256": aid, "freeze_data": True},
+        {"archive_sha256": aid, "frozen_data_sha256": first["data_sha256"]},
+    ):
+        with pytest.raises(research.ResearchBlocked, match="invalid_archive_request"):
+            research.run_cached_studio_research_backtest(**REQUEST, **changes)
+    for changed in ({"symbol": "EURUSD"}, {"timeframe": "M15"}, {"num_bars": 1500}):
+        with pytest.raises(research.ResearchBlocked, match="archive_market_mismatch"):
+            research.run_cached_studio_research_backtest(
+                **{**REQUEST, **changed}, archive_sha256=aid)
+    with pytest.raises(research.ResearchBlocked, match="archive_unavailable"):
+        research.run_cached_studio_research_backtest(**REQUEST, archive_sha256="a"*64)
+    path.write_bytes(raw + b" ")
+    with pytest.raises(research.ResearchBlocked, match="archive_hash_mismatch"):
+        research.run_cached_studio_research_backtest(**REQUEST, archive_sha256=aid)
+    path.write_bytes(raw)
+    # A caller-provided digest is not enough: validate schema and rows too.
+    payload = json.loads(raw)
+    payload["rows"][1][0] = payload["rows"][0][0]
+    invalid = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    digest = hashlib.sha256(invalid).hexdigest()
+    path.with_name(digest + ".json").write_bytes(invalid)
+    with pytest.raises(research.ResearchBlocked, match="archive_schema_invalid"):
+        research.run_cached_studio_research_backtest(**REQUEST, archive_sha256=digest)
+    assert research._FROZEN is None
+
+
+def test_archive_rechecks_saved_source_and_approval(cache):
+    first = research.run_cached_studio_research_backtest(**REQUEST, archive_data=True)
+    aid = first["archive_sha256"]
+    path, database = cache
+    path.write_bytes(SOURCE + b"# modified\n")
+    with pytest.raises(research.ResearchBlocked, match="saved_source_hash_mismatch"):
+        research.run_cached_studio_research_backtest(**REQUEST, archive_sha256=aid)
+    path.write_bytes(SOURCE)
+    with sqlite3.connect(database) as db:
+        db.execute("DELETE FROM studio_draft_approval_requests")
+    with pytest.raises(research.ResearchBlocked, match="independently_reviewed_source_required"):
+        research.run_cached_studio_research_backtest(**REQUEST, archive_sha256=aid)
+
+
+def test_archive_opt_in_and_failed_engine_leave_no_archive(cache, monkeypatch):
+    research.run_cached_studio_research_backtest(**REQUEST)
+    root = cache[1].parent / "research_snapshots"
+    assert not root.exists()
+
+    def fail(**kwargs):
+        raise RuntimeError("engine failure")
+    monkeypatch.setattr(research, "run_strategy_frame_backtest", fail)
+    with pytest.raises(research.ResearchBlocked, match="cached_research_backtest_failed"):
+        research.run_cached_studio_research_backtest(**REQUEST, archive_data=True, freeze_data=True)
+    assert not root.exists()
+    assert research._FROZEN is None
+
+
+def test_archive_failed_atomic_publish_cleans_temp_and_does_not_pin(cache, monkeypatch):
+    def fail(*args):
+        raise OSError("hard links unavailable")
+    monkeypatch.setattr(research.os, "link", fail)
+    with pytest.raises(research.ResearchBlocked, match="cached_research_backtest_failed"):
+        research.run_cached_studio_research_backtest(**REQUEST, archive_data=True, freeze_data=True)
+    assert not list((cache[1].parent / "research_snapshots").iterdir())
+    assert research._FROZEN is None
+
+
+def test_archive_count_limit_and_existing_archive_not_overwritten(cache, monkeypatch):
+    first = research.run_cached_studio_research_backtest(**REQUEST, archive_data=True)
+    root = cache[1].parent / "research_snapshots"
+    path = root / (first["archive_sha256"] + ".json")
+    original = path.read_bytes()
+    monkeypatch.setattr(research, "MAX_ARCHIVES", 1)
+    assert research.run_cached_studio_research_backtest(**REQUEST, archive_data=True) == first
+    with sqlite3.connect(cache[1]) as db:
+        db.execute("UPDATE market_bars SET volume=volume+1")
+    with pytest.raises(research.ResearchBlocked, match="archive_count_limit"):
+        research.run_cached_studio_research_backtest(**REQUEST, archive_data=True)
+    assert list(root.iterdir()) == [path]
+    assert path.read_bytes() == original
+
+
+def test_archive_arguments_optional_in_existing_tool_schema():
+    tools = asyncio.run(gateway.create_server(
+        enable_cached_backtests=True, enable_chat_drafts=True, enable_full_source=True).list_tools())
+    assert {t.name for t in tools} == {auth.CHAT_DRAFT_TOOL, auth.BACKTEST_TOOL, auth.FULL_SOURCE_TOOL}
+    schema = next(t.input_schema for t in tools if t.name == auth.BACKTEST_TOOL)
+    assert {"archive_data", "archive_sha256"} <= set(schema["properties"])
+    assert not {"archive_data", "archive_sha256"} & set(schema.get("required", []))
