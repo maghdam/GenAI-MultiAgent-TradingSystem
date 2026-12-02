@@ -65,11 +65,13 @@ def propose_studio_draft_for_review(strategy: str, source: str) -> dict:
 
 
 def create_server(proposal_handler=None, *, enable_cached_backtests=False,
-                  enable_chat_drafts=False):
+                  enable_chat_drafts=False, enable_full_source=False):
     """Default independent proposal flow; optional delegated chat research mode."""
     # Optional SDK, never imported for normal TradeAgent server startup.
     from mcp.server.mcpserver import MCPServer
 
+    if enable_full_source and not enable_chat_drafts:
+        raise ValueError("full_source_requires_chat_research_mode")
     if enable_chat_drafts:
         if proposal_handler is not None or not enable_cached_backtests:
             raise ValueError("exclusive_chat_research_mode_required")
@@ -79,6 +81,10 @@ def create_server(proposal_handler=None, *, enable_cached_backtests=False,
         server = MCPServer("TradeAgent Local Chat Research (Draft Only)")
         server.tool()(save_studio_chat_draft)
         server.tool()(make_cached_research_tool(allow_chat_drafts=True))
+        if enable_full_source:
+            from backend.services.studio_cached_research import get_studio_research_source
+
+            server.tool()(get_studio_research_source)
         return server
 
     server = MCPServer("TradeAgent Local Draft Proposal (Restricted)")
@@ -161,11 +167,12 @@ class _TokenGate:
 
 
 def create_app(token: str, *, proposal_handler=None, enable_cached_backtests=False,
-               enable_chat_drafts=False):
+               enable_chat_drafts=False, enable_full_source=False):
     """Build an explicitly authenticated, independent loopback MCP ASGI app."""
     _validate_token(token)
     server = create_server(proposal_handler, enable_cached_backtests=enable_cached_backtests,
-                           enable_chat_drafts=enable_chat_drafts)
+                           enable_chat_drafts=enable_chat_drafts,
+                           enable_full_source=enable_full_source)
     app = server.streamable_http_app(
         stateless_http=True,
         json_response=True,
@@ -175,14 +182,17 @@ def create_app(token: str, *, proposal_handler=None, enable_cached_backtests=Fal
     return _TokenGate(app, token)
 
 
-def launch_chat_research(token: str) -> None:
+def launch_chat_research(token: str, *, enable_full_source=False) -> None:
     """Operator-started console service; no external approval window or auto-start."""
     import uvicorn
 
     print("Authenticated delegated chat research gateway starting; "
           "new draft saves and cached research only. Ctrl+C to stop.", flush=True)
+    if enable_full_source:
+        print("Full source disclosure explicitly enabled; do not request secret-bearing source.", flush=True)
     uvicorn.run(
-        create_app(token, enable_cached_backtests=True, enable_chat_drafts=True),
+        create_app(token, enable_cached_backtests=True, enable_chat_drafts=True,
+                   enable_full_source=enable_full_source),
         host="127.0.0.1", port=_PORT, log_level="info", access_log=False,
     )
 
