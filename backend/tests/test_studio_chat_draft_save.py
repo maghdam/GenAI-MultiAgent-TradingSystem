@@ -131,7 +131,7 @@ def test_actual_research_requires_explicit_server_mode_and_matching_provenance(d
 def test_chat_mode_inventory_and_transport_gate():
     server = gateway.create_server(enable_cached_backtests=True, enable_chat_drafts=True)
     tools = {t.name: t for t in asyncio.run(server.list_tools())}
-    assert set(tools) == {auth.CHAT_DRAFT_TOOL, auth.BACKTEST_TOOL}
+    assert set(tools) == {auth.CHAT_DRAFT_TOOL, auth.BACKTEST_TOOL, auth.DATA_QUALITY_TOOL}
     assert set(tools[auth.CHAT_DRAFT_TOOL].input_schema["properties"]) == {
         "strategy", "source", "expected_source_sha256"}
     assert "allow_chat_drafts" not in tools[auth.BACKTEST_TOOL].input_schema["properties"]
@@ -159,7 +159,7 @@ def test_exact_config_migration_preserves_prompt_and_reverts():
     parsed = tomllib.loads(direct.decode())
     assert parsed["other"] == {"enabled": True}
     server = parsed["mcp_servers"][auth.NAME]
-    assert server["enabled_tools"] == [auth.CHAT_DRAFT_TOOL, auth.BACKTEST_TOOL]
+    assert server["enabled_tools"] == [auth.CHAT_DRAFT_TOOL, auth.BACKTEST_TOOL, auth.DATA_QUALITY_TOOL]
     assert server["default_tools_approval_mode"] == "prompt"
     assert auth.prepare_config(direct, command, enable_cached_backtests=True, enable_chat_drafts=True) == direct
     assert auth.prepare_config(direct, command, enable_cached_backtests=True) == graphical
