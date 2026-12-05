@@ -125,9 +125,9 @@ def test_linked_file_denied_without_os_symlink_privilege(saved, monkeypatch):
 def test_explicit_inventory_and_unauthenticated_request_denied():
     opts = dict(enable_cached_backtests=True, enable_chat_drafts=True)
     baseline = asyncio.run(gateway.create_server(**opts).list_tools())
-    assert {t.name for t in baseline} == {auth.CHAT_DRAFT_TOOL, auth.BACKTEST_TOOL}
+    assert {t.name for t in baseline} == {auth.CHAT_DRAFT_TOOL, auth.BACKTEST_TOOL, auth.DATA_QUALITY_TOOL}
     tools = {t.name: t for t in asyncio.run(gateway.create_server(**opts, enable_full_source=True).list_tools())}
-    assert set(tools) == {auth.CHAT_DRAFT_TOOL, auth.BACKTEST_TOOL, auth.FULL_SOURCE_TOOL}
+    assert set(tools) == {auth.CHAT_DRAFT_TOOL, auth.BACKTEST_TOOL, auth.FULL_SOURCE_TOOL, auth.DATA_QUALITY_TOOL}
     schema = tools[auth.FULL_SOURCE_TOOL].input_schema
     assert set(schema["properties"]) == set(schema["required"]) == {"strategy", "source_sha256"}
     with pytest.raises(ValueError, match="full_source_requires_chat_research_mode"):
@@ -154,7 +154,7 @@ def test_config_migration_and_revert():
     parsed = tomllib.loads(full.decode())
     assert parsed["other"] == {"enabled": True}
     server = parsed["mcp_servers"][auth.NAME]
-    assert server["enabled_tools"] == [auth.CHAT_DRAFT_TOOL, auth.BACKTEST_TOOL, auth.FULL_SOURCE_TOOL]
+    assert server["enabled_tools"] == [auth.CHAT_DRAFT_TOOL, auth.BACKTEST_TOOL, auth.FULL_SOURCE_TOOL, auth.DATA_QUALITY_TOOL]
     assert server["default_tools_approval_mode"] == "prompt"
     assert auth.prepare_config(full, command, **opts, enable_full_source=True) == full
     assert auth.prepare_config(full, command, **opts) == old_chat
