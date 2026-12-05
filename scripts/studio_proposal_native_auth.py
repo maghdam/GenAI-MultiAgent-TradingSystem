@@ -25,6 +25,7 @@ NAME = "tradeagent-local-proposal"
 BACKTEST_TOOL = "run_cached_studio_research_backtest"
 CHAT_DRAFT_TOOL = "save_studio_chat_draft"
 FULL_SOURCE_TOOL = "get_studio_research_source"
+DATA_QUALITY_TOOL = "inspect_studio_research_data_quality"
 URL = "http://127.0.0.1:8766/mcp"
 TOKEN_RE = re.compile(r"[a-f0-9]{64}\Z", re.ASCII)
 LEGACY = {
@@ -77,8 +78,10 @@ def prepare_config(raw: bytes, command: str, *, enable_cached_backtests=False,
     desired["http_headers_helper"] = command
     proposal_only = dict(desired)
     research_mode = {**proposal_only, "enabled_tools": [*LEGACY["enabled_tools"], BACKTEST_TOOL]}
-    chat_mode = {**proposal_only, "enabled_tools": [CHAT_DRAFT_TOOL, BACKTEST_TOOL]}
-    full_source_mode = {**chat_mode, "enabled_tools": [CHAT_DRAFT_TOOL, BACKTEST_TOOL, FULL_SOURCE_TOOL]}
+    previous_chat_mode = {**proposal_only, "enabled_tools": [CHAT_DRAFT_TOOL, BACKTEST_TOOL]}
+    previous_full_source_mode = {**proposal_only, "enabled_tools": [CHAT_DRAFT_TOOL, BACKTEST_TOOL, FULL_SOURCE_TOOL]}
+    chat_mode = {**previous_chat_mode, "enabled_tools": [CHAT_DRAFT_TOOL, BACKTEST_TOOL, DATA_QUALITY_TOOL]}
+    full_source_mode = {**previous_full_source_mode, "enabled_tools": [CHAT_DRAFT_TOOL, BACKTEST_TOOL, FULL_SOURCE_TOOL, DATA_QUALITY_TOOL]}
     if enable_full_source:
         desired = full_source_mode
     elif enable_chat_drafts:
@@ -88,7 +91,8 @@ def prepare_config(raw: bytes, command: str, *, enable_cached_backtests=False,
     existing = servers.get(NAME)
     if existing == desired:
         return raw
-    if existing is not None and existing not in (LEGACY, proposal_only, research_mode, chat_mode, full_source_mode):
+    if existing is not None and existing not in (LEGACY, proposal_only, research_mode, previous_chat_mode,
+                                              previous_full_source_mode, chat_mode, full_source_mode):
         raise SetupError("unexpected_existing_proposal_registration")
 
     assignment = "http_headers_helper = " + json.dumps(command, ensure_ascii=False)

@@ -296,12 +296,21 @@ def _snapshot(strategy, source_sha256, symbol, timeframe, num_bars, *, frozen=No
             # Recheck source and review/lifecycle on every run, even if cache
             # rows have subsequently been deleted or replaced.
             return source, version, frozen, review_mode
-        rows = db.execute(
-            """SELECT bar_time, open, high, low, close, volume, fetched_at
-               FROM market_bars WHERE symbol=? AND timeframe=?
-               ORDER BY bar_time DESC LIMIT ?""",
-            (symbol, timeframe, num_bars + 1),
-        ).fetchall()
+        rows = _cache_rows(db, symbol, timeframe, num_bars)
+    dataset = _dataset_from_rows(rows, symbol, timeframe, num_bars, now=now)
+    return source, version, dataset, review_mode
+
+
+def _cache_rows(db, symbol, timeframe, num_bars):
+    return db.execute(
+        """SELECT bar_time, open, high, low, close, volume, fetched_at
+           FROM market_bars WHERE symbol=? AND timeframe=?
+           ORDER BY bar_time DESC LIMIT ?""",
+        (symbol, timeframe, num_bars + 1),
+    ).fetchall()
+
+
+def _dataset_from_rows(rows, symbol, timeframe, num_bars, *, now, minimum_bars=MIN_BARS):
 
     records = []
     previous = None
@@ -324,12 +333,134 @@ def _snapshot(strategy, source_sha256, symbol, timeframe, num_bars, *, frozen=No
             raise ResearchBlocked("invalid_cache_values")
         records.append([ts.isoformat(), *row[1:6]])
     records = records[-num_bars:]
-    if len(records) < MIN_BARS:
+    if len(records) < minimum_bars:
         raise ResearchBlocked("insufficient_cached_historical_bars")
     canonical = json.dumps(records, separators=(",", ":"), allow_nan=False).encode()
-    dataset = FrozenDataset(symbol, timeframe, num_bars, canonical,
-                            hashlib.sha256(canonical).hexdigest(), excluded)
-    return source, version, dataset, review_mode
+    return FrozenDataset(symbol, timeframe, num_bars, canonical,
+                         hashlib.sha256(canonical).hexdigest(), excluded)
+
+
+
+def inspect_studio_research_data_quality(
+    symbol: str, timeframe: str, num_bars: int,
+    archive_sha256: str | None = None,
+) -> dict:
+    """Read-only coverage audit of current cache or one exact persistent archive.
+
+    No strategy required, no execution, fetch, writes or RAM pin changes.
+    Report development-window diagnostics only; holdout count and split
+    boundary are metadata, not holdout evaluation. Calendar continuity is
+    not broker session coverage: all discontinuities remain unclassified.
+    No verified market calendar or feed provenance, so even a contiguous
+    sample is not certified for optimization or deployment.
+    """
+    from backend.services.studio_backtests import _DEVELOPMENT_FRACTION
+
+    if (type(symbol) is not str or not re.fullmatch(r"[A-Z0-9._-]{2,32}", symbol)
+        or type(timeframe) is not str or timeframe not in WIDTHS
+        or type(num_bars) is not int or not MIN_BARS <= num_bars <= MAX_BARS
+        or (archive_sha256 is not None and
+            (type(archive_sha256) is not str or not re.fullmatch(r"[a-f0-9]{64}", archive_sha256)))):
+        raise ResearchBlocked("invalid_data_quality_request")
+    try:
+        if archive_sha256 is not None:
+            dataset = _load_archive(archive_sha256, symbol, timeframe, num_bars)
+        else:
+            now = datetime.now(UTC)
+            with closing(sqlite3.connect(SETTINGS.db_path.resolve().as_uri() + "?mode=ro",
+                                         uri=True, timeout=2)) as db:
+                db.execute("PRAGMA query_only=ON")
+                db.execute("BEGIN")
+                rows = _cache_rows(db, symbol, timeframe, num_bars)
+            # Unlike backtesting, an audit must be able to report short/empty
+            # coverage without executing a strategy or padding missing bars.
+            dataset = _dataset_from_rows(rows, symbol, timeframe, num_bars,
+                                         now=now, minimum_bars=0)
+        records = json.loads(dataset.canonical)
+        count = len(records)
+        split = max(1, min(count - 1, int(count * _DEVELOPMENT_FRACTION))) if count else 0
+        selected = records[:split]
+        times = [_utc(row[0]) for row in selected]
+        step = WIDTHS[timeframe] * 60
+        intervals = [(right - left).total_seconds() for left, right in zip(times, times[1:])]
+        discontinuities = []
+        run = longest = 1 if times else 0
+        nominal_empty_slots = 0
+        off_grid = 0
+        for i, seconds in enumerate(intervals):
+            if seconds == step:
+                run += 1
+                longest = max(longest, run)
+                continue
+            run = 1
+            aligned = seconds % step == 0
+            if not aligned:
+                off_grid += 1
+            # Nominal empty slots include legitimate closures. Never call
+            # them missing market bars without a verified session calendar.
+            slots = int(seconds / step) - 1 if aligned and seconds > step else None
+            nominal_empty_slots += slots or 0
+            discontinuities.append({
+                "previous_bar_utc": times[i].isoformat(),
+                "next_bar_utc": times[i + 1].isoformat(),
+                "elapsed_minutes": seconds / 60,
+                "nominal_empty_slots": slots,
+                "classification": "unclassified_no_verified_session_calendar",
+            })
+        largest = sorted(discontinuities, key=lambda item: item["elapsed_minutes"],
+                         reverse=True)[:20]
+        # Inspect price geometry only in the development window. The common
+        # loader's integrity checks do not compute holdout research metrics.
+        invalid_ohlc = sum(not (low <= min(opening, close) <= max(opening, close) <= high)
+                           for _, opening, high, low, close, _ in selected)
+        zero_volume = sum(row[5] == 0 for row in selected)
+        flags = ["unverified_feed_origin_and_bar_labels", "unverified_session_calendar"]
+        if count < num_bars:
+            flags.append("requested_bar_count_not_met")
+        if count < MIN_BARS:
+            flags.append("insufficient_cached_bars_for_research")
+        if discontinuities:
+            flags.append("unclassified_discontinuities")
+        if off_grid:
+            flags.append("irregular_timestamp_spacing")
+        if invalid_ohlc:
+            flags.append("invalid_ohlc_geometry")
+        return {
+            "status": "completed",
+            "symbol": symbol, "timeframe": timeframe,
+            "data_mode": "archived" if archive_sha256 is not None else "current_cache",
+            "archive_sha256": archive_sha256, "data_sha256": dataset.sha256,
+            "requested_bars": num_bars, "observed_bars": count,
+            "excluded_potentially_incomplete_bars": dataset.excluded,
+            "data_start_utc": records[0][0] if records else None,
+            "data_end_utc": records[-1][0] if records else None,
+            "development_bars": split, "holdout_bars": count - split,
+            "development_start_utc": selected[0][0] if selected else None,
+            "development_end_utc": selected[-1][0] if selected else None,
+            "holdout_split_utc": records[split][0] if split < count else None,
+            "holdout_evaluated": False,
+            "development_observed_utc_days": len({ts.date() for ts in times}),
+            "expected_step_minutes": WIDTHS[timeframe],
+            "development_discontinuities": len(discontinuities),
+            "development_observed_gaps": sum(seconds > step * 1.5 for seconds in intervals),
+            "largest_elapsed_interval_minutes": max(intervals, default=0) / 60,
+            "longest_contiguous_run_bars": longest,
+            "irregular_spacing_intervals": off_grid,
+            "aligned_nominal_empty_calendar_slots": nominal_empty_slots,
+            "largest_discontinuities": largest,
+            "discontinuities_omitted": len(discontinuities) - len(largest),
+            "development_invalid_ohlc_rows": invalid_ohlc,
+            "development_zero_volume_rows": zero_volume,
+            "quality_flags": flags,
+            "optimization_readiness": "not_certified",
+            "warning": "Development diagnostics only. Nominal empty calendar slots "
+                       "include market closures; not a count of missing trading bars. "
+                       "No feed/session verification, strategy execution, backtest or trade.",
+        }
+    except ResearchBlocked:
+        raise
+    except Exception:
+        raise ResearchBlocked("data_quality_inspection_failed") from None
 
 
 def _run_cached_studio_research_backtest(

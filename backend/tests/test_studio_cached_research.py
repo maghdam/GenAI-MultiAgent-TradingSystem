@@ -376,7 +376,153 @@ def test_archive_count_limit_and_existing_archive_not_overwritten(cache, monkeyp
 def test_archive_arguments_optional_in_existing_tool_schema():
     tools = asyncio.run(gateway.create_server(
         enable_cached_backtests=True, enable_chat_drafts=True, enable_full_source=True).list_tools())
-    assert {t.name for t in tools} == {auth.CHAT_DRAFT_TOOL, auth.BACKTEST_TOOL, auth.FULL_SOURCE_TOOL}
+    assert {t.name for t in tools} == {auth.CHAT_DRAFT_TOOL, auth.BACKTEST_TOOL, auth.FULL_SOURCE_TOOL, auth.DATA_QUALITY_TOOL}
     schema = next(t.input_schema for t in tools if t.name == auth.BACKTEST_TOOL)
     assert {"archive_data", "archive_sha256"} <= set(schema["properties"])
     assert not {"archive_data", "archive_sha256"} & set(schema.get("required", []))
+
+
+def test_quality_audit_local_cache_development_only_no_execution(cache, monkeypatch):
+    path, database = cache
+    start = datetime(2025, 1, 1, tzinfo=UTC)
+    rows = []
+    for i in range(1000):
+        ts = start + timedelta(minutes=5*i + (60 if i >= 100 else 0) +
+                               (1 if i >= 200 else 0) + (120 if i >= 800 else 0))
+        # Invalid price geometry and zero volume in each window; only the
+        # development window may contribute to these diagnostic counts.
+        high = 99 if i in (10, 810) else 102
+        volume = 0 if i in (11, 811) else 100
+        rows.append(("US30", "M5", ts.isoformat(), 100, high, 98, 101, volume,
+                     (ts + timedelta(minutes=5)).isoformat()))
+    with sqlite3.connect(database) as db:
+        db.execute("DELETE FROM market_bars")
+        db.executemany("INSERT INTO market_bars VALUES (?,?,?,?,?,?,?,?,?)", rows)
+    before = database.read_bytes()
+    pin = object()
+    monkeypatch.setattr(research, "_FROZEN", pin)
+    monkeypatch.setattr(research, "run_strategy_frame_backtest",
+                        lambda **kwargs: pytest.fail("audit must not execute"))
+    monkeypatch.setattr(research, "_read_saved_source",
+                        lambda *args: pytest.fail("audit must not load a strategy"))
+    result = research.inspect_studio_research_data_quality("US30", "M5", 1000)
+    assert result["data_mode"] == "current_cache"
+    assert result["observed_bars"] == 1000
+    assert result["development_bars"] == 700 and result["holdout_bars"] == 300
+    assert result["holdout_evaluated"] is False
+    assert result["development_discontinuities"] == 2
+    assert result["development_observed_gaps"] == 1
+    assert result["largest_elapsed_interval_minutes"] == 65
+    assert result["longest_contiguous_run_bars"] == 500
+    assert result["irregular_spacing_intervals"] == 1
+    assert result["aligned_nominal_empty_calendar_slots"] == 12
+    assert result["largest_discontinuities"][0]["previous_bar_utc"] == rows[99][2]
+    assert result["largest_discontinuities"][0]["next_bar_utc"] == rows[100][2]
+    assert result["largest_discontinuities"][1]["nominal_empty_slots"] is None
+    assert all(g["classification"] == "unclassified_no_verified_session_calendar"
+               for g in result["largest_discontinuities"])
+    assert result["development_invalid_ohlc_rows"] == 1
+    assert result["development_zero_volume_rows"] == 1
+    assert result["optimization_readiness"] == "not_certified"
+    assert "invalid_ohlc_geometry" in result["quality_flags"]
+    assert "unclassified_discontinuities" in result["quality_flags"]
+    assert database.read_bytes() == before
+    assert path.read_bytes() == SOURCE
+    assert research._FROZEN is pin
+    assert not (database.parent / "research_snapshots").exists()
+
+
+def test_quality_audit_archive_matches_capture_without_cache_or_strategy(cache, monkeypatch):
+    first = research.run_cached_studio_research_backtest(**REQUEST, archive_data=True)
+    aid = first["archive_sha256"]
+    path, database = cache
+    archive = database.parent / "research_snapshots" / (aid + ".json")
+    original = archive.read_bytes()
+    path.unlink()
+    with sqlite3.connect(database) as db:
+        db.execute("DROP TABLE market_bars")
+    before = database.read_bytes()
+    monkeypatch.setattr(research, "run_strategy_frame_backtest",
+                        lambda **kwargs: pytest.fail("audit must not execute"))
+    result = research.inspect_studio_research_data_quality("US30", "M5", 1000, aid)
+    assert result["data_mode"] == "archived"
+    assert result["archive_sha256"] == aid
+    assert result["data_sha256"] == first["data_sha256"]
+    assert result["excluded_potentially_incomplete_bars"] == 1
+    assert result["development_bars"] == 700
+    assert result["holdout_bars"] == 300
+    assert result["development_discontinuities"] == 0
+    assert result["longest_contiguous_run_bars"] == 700
+    assert result["optimization_readiness"] == "not_certified"
+    assert database.read_bytes() == before and archive.read_bytes() == original
+    assert research._FROZEN is None
+
+
+def test_quality_audit_reports_short_and_empty_cache(cache):
+    with sqlite3.connect(cache[1]) as db:
+        db.execute("DELETE FROM market_bars WHERE rowid > 10")
+    result = research.inspect_studio_research_data_quality("US30", "M5", 1000)
+    assert result["observed_bars"] == 10
+    assert result["development_bars"] == 7 and result["holdout_bars"] == 3
+    assert "insufficient_cached_bars_for_research" in result["quality_flags"]
+    with sqlite3.connect(cache[1]) as db:
+        db.execute("DELETE FROM market_bars")
+    result = research.inspect_studio_research_data_quality("US30", "M5", 1000)
+    assert result["observed_bars"] == 0
+    assert result["development_bars"] == result["holdout_bars"] == 0
+    assert result["data_start_utc"] is None and result["holdout_split_utc"] is None
+    assert result["longest_contiguous_run_bars"] == 0
+
+
+@pytest.mark.parametrize("args,reason", [
+    (("US30", "M5", 5001), "invalid_data_quality_request"),
+    (("../bad", "M5", 1000), "invalid_data_quality_request"),
+    (("US30", "W1", 1000), "invalid_data_quality_request"),
+    (("US30", "M5", 1000, "../bad"), "invalid_data_quality_request"),
+    (("US30", "M5", 1000, "a"*64), "archive_unavailable"),
+])
+def test_quality_audit_rejects_invalid_request_or_absent_archive(cache, args, reason):
+    with pytest.raises(research.ResearchBlocked, match=reason):
+        research.inspect_studio_research_data_quality(*args)
+
+
+def test_quality_audit_bounded_largest_discontinuities(cache):
+    start = datetime(2025, 1, 1, tzinfo=UTC)
+    with sqlite3.connect(cache[1]) as db:
+        db.execute("DELETE FROM market_bars")
+        rows = []
+        for i in range(1000):
+            ts = start + timedelta(minutes=10*i)
+            rows.append(("US30", "M5", ts.isoformat(), 100, 102, 98, 101, 100,
+                         (ts + timedelta(minutes=5)).isoformat()))
+        db.executemany("INSERT INTO market_bars VALUES (?,?,?,?,?,?,?,?,?)", rows)
+    result = research.inspect_studio_research_data_quality("US30", "M5", 1000)
+    assert result["development_discontinuities"] == 699
+    assert result["longest_contiguous_run_bars"] == 1
+    assert len(result["largest_discontinuities"]) == 20
+    assert result["discontinuities_omitted"] == 679
+
+
+def test_quality_tool_schema_and_previous_registration_migration():
+    import tomllib
+
+    opts = dict(enable_cached_backtests=True, enable_chat_drafts=True)
+    tools = {t.name: t for t in asyncio.run(gateway.create_server(**opts).list_tools())}
+    schema = tools[auth.DATA_QUALITY_TOOL].input_schema
+    assert set(schema["properties"]) == {"symbol", "timeframe", "num_bars", "archive_sha256"}
+    assert set(schema["required"]) == {"symbol", "timeframe", "num_bars"}
+    default = asyncio.run(gateway.create_server().list_tools())
+    assert auth.DATA_QUALITY_TOOL not in {t.name for t in default}
+    command = '"C:\\TradeAgent\\python.exe" -I "C:\\TradeAgent\\helper.py" headers'
+    original = b"[other]\nenabled = true\n"
+    for full in (False, True):
+        updated = auth.prepare_config(original, command, **opts, enable_full_source=full)
+        # Reproduce the exact prior registration from §45/§46.
+        previous = updated.replace((', "' + auth.DATA_QUALITY_TOOL + '"').encode(), b"")
+        assert previous != updated
+        migrated = auth.prepare_config(previous, command, **opts, enable_full_source=full)
+        assert migrated == updated
+        parsed = tomllib.loads(migrated.decode())
+        assert parsed["other"] == {"enabled": True}
+        assert parsed["mcp_servers"][auth.NAME]["default_tools_approval_mode"] == "prompt"
+        assert auth.prepare_config(migrated, command, **opts, enable_full_source=full) == migrated
