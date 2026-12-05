@@ -68,6 +68,14 @@ def _demo_identity(ctd, account_id, symbol):
     return ctd.client, sid, matches[0].get("broker_title")
 
 
+def _provider_has_more(response):
+    # The pinned SDK 0.9.2 predates this optional response field.
+    # Unknown is not false and does not establish complete coverage.
+    if "hasMore" not in response.DESCRIPTOR.fields_by_name:
+        return None
+    return response.hasMore if response.HasField("hasMore") else None
+
+
 def _request_once(ctd, account_id, symbol, start, end):
     from ctrader_open_api.messages.OpenApiMessages_pb2 import (
         ProtoOAGetTrendbarsReq, ProtoOAGetTrendbarsRes,
@@ -125,7 +133,7 @@ def _request_once(ctd, account_id, symbol, start, end):
     if (response.ctidTraderAccountId != account_id or response.period != request.period
         or (response.HasField("symbolId") and response.symbolId != sid)):
         raise HistoryProbeError("provider_response_identity_mismatch")
-    has_more = response.hasMore if response.HasField("hasMore") else None
+    has_more = _provider_has_more(response)
     if has_more is True or len(response.trendbar) > count:
         raise HistoryProbeError("provider_response_truncated_or_oversized")
     rows = []
@@ -151,6 +159,7 @@ def _request_once(ctd, account_id, symbol, start, end):
         "account_id": account_id, "broker_title": broker_title,
         "symbol": symbol, "provider_symbol_id": sid, "timeframe": "M5",
         "response_symbol_id_present": response.HasField("symbolId"),
+        "provider_has_more_supported": "hasMore" in response.DESCRIPTOR.fields_by_name,
         "requested_start_utc": start.isoformat(), "requested_end_exclusive_utc": end.isoformat(),
         "fetched_at_utc": datetime.now(UTC).isoformat(),
         "nominal_calendar_slots": count, "observed_bars": len(rows),
@@ -159,6 +168,7 @@ def _request_once(ctd, account_id, symbol, start, end):
         "data_sha256": hashlib.sha256(canonical).hexdigest(), "rows": rows,
         "coverage_verified": False, "session_calendar_verified": False,
         "warning": "Provider observation only. Empty intervals may be closures or lack ticks. "
+                   "A missing or unsupported hasMore flag cannot rule out truncation. "
                    "No proof of complete market coverage, historical legacy-cache identity or "
                    "bid/ask convention. Not imported into TradeAgent; no strategy or trade.",
     }

@@ -24,11 +24,15 @@ def window():
 
 
 def response(*, has_more=False, symbol_id=True):
+    # SDK 0.9.2 requires the legacy response timestamp; newer schemas may
+    # make it optional. Use genuine protobuf messages for transport tests.
     result = ProtoOAGetTrendbarsRes(ctidTraderAccountId=ACCOUNT,
                                   period=ProtoOATrendbarPeriod.M5)
+    if "timestamp" in result.DESCRIPTOR.fields_by_name:
+        result.timestamp = int(window()[1].timestamp()*1000)-1
     if symbol_id:
         result.symbolId = SID
-    if has_more is not None:
+    if has_more is not None and "hasMore" in result.DESCRIPTOR.fields_by_name:
         result.hasMore = has_more
     start, _ = window()
     minute = int(start.timestamp() / 60)
@@ -36,6 +40,7 @@ def response(*, has_more=False, symbol_id=True):
         result.trendbar.add(utcTimestampInMinutes=minute+offset, low=4000000000,
                            deltaOpen=100000, deltaHigh=300000,
                            deltaClose=200000, volume=10)
+    assert result.IsInitialized(), result.FindInitializationErrors()
     return result
 
 
@@ -98,6 +103,9 @@ def test_one_exact_request_and_provenance():
     assert result["rows"][1][0] > result["rows"][0][0]
     assert result["coverage_verified"] is False
     assert result["session_calendar_verified"] is False
+    supports_flag = "hasMore" in ProtoOAGetTrendbarsRes.DESCRIPTOR.fields_by_name
+    assert result["provider_has_more_supported"] is supports_flag
+    assert result["provider_has_more"] is (False if supports_flag else None)
     canonical = json.dumps(result["rows"], separators=(",", ":")).encode()
     assert result["data_sha256"] == hashlib.sha256(canonical).hexdigest()
 
@@ -148,6 +156,8 @@ def test_preflight_denies_without_sending(change, reason):
     ("wrong_symbol", "provider_response_identity_mismatch"),
     ("wrong_period", "provider_response_identity_mismatch"),
     ("truncated", "provider_response_truncated_or_oversized"),
+    ("oversized", "provider_response_truncated_or_oversized"),
+    ("uninitialized", "unexpected_provider_response"),
     ("out_of_range", "invalid_provider_bar"),
     ("off_grid", "invalid_provider_bar"),
     ("duplicate", "invalid_provider_bar"),
@@ -156,7 +166,7 @@ def test_preflight_denies_without_sending(change, reason):
     ("error", "provider_request_failed"),
     ("session_change", "demo_session_changed"),
 ])
-def test_response_denials_no_fallback(change, reason):
+def test_response_denials_no_fallback(change, reason, monkeypatch):
     res = response()
     if change == "wrong_account":
         res.ctidTraderAccountId = ACCOUNT + 1
@@ -165,7 +175,16 @@ def test_response_denials_no_fallback(change, reason):
     elif change == "wrong_period":
         res.period = ProtoOATrendbarPeriod.M1
     elif change == "truncated":
-        res.hasMore = True
+        if "hasMore" in res.DESCRIPTOR.fields_by_name:
+            res.hasMore = True
+        else:
+            # Exercise the rejection path even on the legacy installed SDK.
+            monkeypatch.setattr(probe, "_provider_has_more", lambda _: True)
+    elif change == "oversized":
+        for _ in range(287):
+            res.trendbar.add().CopyFrom(res.trendbar[0])
+    elif change == "uninitialized":
+        res.ClearField("ctidTraderAccountId")
     elif change == "out_of_range":
         res.trendbar[0].utcTimestampInMinutes = int(window()[1].timestamp()/60)
     elif change == "off_grid":
@@ -187,6 +206,26 @@ def test_response_denials_no_fallback(change, reason):
     assert len(ctd.client.requests) == 1
 
 
+@pytest.mark.parametrize("supported,present,value,expected", [
+    (False, False, False, None),
+    (True, False, False, None),
+    (True, True, False, False),
+    (True, True, True, True),
+])
+def test_optional_provider_flag(supported, present, value, expected):
+    def has_field(name):
+        assert supported and name == "hasMore"
+        return present
+
+    msg = SimpleNamespace(
+        DESCRIPTOR=SimpleNamespace(fields_by_name={"hasMore": object()} if supported else {}),
+        HasField=has_field,
+    )
+    if supported:
+        msg.hasMore = value
+    assert probe._provider_has_more(msg) is expected
+
+
 def test_empty_response_not_calendar_evidence():
     res = response(has_more=None, symbol_id=False)
     res.ClearField("trendbar")
@@ -198,11 +237,19 @@ def test_empty_response_not_calendar_evidence():
     assert result["coverage_verified"] is False
 
 
-def test_cli_requires_opt_in_and_writes_only_new_receipt(tmp_path, monkeypatch):
+@pytest.fixture
+def receipt_dir(tmp_path):
+    # The suite's autouse isolated_v2_db fixture owns tmp_path/tradeagent.
+    directory = tmp_path / "receipts"
+    directory.mkdir()
+    return directory
+
+
+def test_cli_requires_opt_in_and_writes_only_new_receipt(receipt_dir, monkeypatch):
     calls = []
     ctd = fake_ctd(response())
     monkeypatch.setattr(probe, "_connect_demo", lambda *args: calls.append(args) or ctd)
-    path = tmp_path / "receipt.json"
+    path = receipt_dir / "receipt.json"
     args = ["--symbol", "US30", "--start", START, "--end", END,
             "--account-id", str(ACCOUNT), "--output", str(path)]
     assert probe.main(args) == 2
@@ -214,7 +261,7 @@ def test_cli_requires_opt_in_and_writes_only_new_receipt(tmp_path, monkeypatch):
     assert probe.main(args + ["--fetch-demo-history"]) == 2
     assert path.read_bytes() == raw
     assert len(calls) == 1
-    assert list(tmp_path.iterdir()) == [path]
+    assert list(receipt_dir.iterdir()) == [path]
 
 
 def test_receipt_inside_repo_denied(monkeypatch, tmp_path):
@@ -223,10 +270,10 @@ def test_receipt_inside_repo_denied(monkeypatch, tmp_path):
         probe._output_path(tmp_path / "receipt.json")
 
 
-def test_publication_failure_leaves_no_partial_receipt(tmp_path, monkeypatch):
+def test_publication_failure_leaves_no_partial_receipt(receipt_dir, monkeypatch):
     def fail(*args):
         raise OSError("hard links unavailable")
     monkeypatch.setattr(probe.os, "link", fail)
     with pytest.raises(OSError):
-        probe._publish(tmp_path / "receipt.json", {"rows": []})
-    assert not list(tmp_path.iterdir())
+        probe._publish(receipt_dir / "receipt.json", {"rows": []})
+    assert not list(receipt_dir.iterdir())
