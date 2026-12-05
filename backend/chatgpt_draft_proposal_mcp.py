@@ -76,7 +76,9 @@ def create_server(proposal_handler=None, *, enable_cached_backtests=False,
         if proposal_handler is not None or not enable_cached_backtests:
             raise ValueError("exclusive_chat_research_mode_required")
         from backend.services.studio_draft_create import save_studio_chat_draft
-        from backend.services.studio_cached_research import make_cached_research_tool
+        from backend.services.studio_cached_research import (
+            inspect_studio_research_data_quality, make_cached_research_tool,
+        )
 
         server = MCPServer("TradeAgent Local Chat Research (Draft Only)")
         server.tool()(save_studio_chat_draft)
@@ -85,6 +87,7 @@ def create_server(proposal_handler=None, *, enable_cached_backtests=False,
             from backend.services.studio_cached_research import get_studio_research_source
 
             server.tool()(get_studio_research_source)
+        server.tool()(inspect_studio_research_data_quality)
         return server
 
     server = MCPServer("TradeAgent Local Draft Proposal (Restricted)")
