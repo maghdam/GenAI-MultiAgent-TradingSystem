@@ -12,11 +12,11 @@ from ctrader_open_api.messages.OpenApiModelMessages_pb2 import ProtoOATrendbarPe
 
 from scripts import research_ctrader_history_range as probe
 
-START = "2026-10-19T00:00:00Z"
-END = "2026-10-20T00:00:00Z"
+START = "2025-10-19T00:00:00Z"
+END = "2025-10-20T00:00:00Z"
 ACCOUNT = 123
 SID = 456
-NOW = datetime(2026, 12, 5, tzinfo=timezone.utc)
+NOW = datetime(2025, 12, 5, tzinfo=timezone.utc)
 
 
 def window():
@@ -105,12 +105,12 @@ def test_one_exact_request_and_provenance():
 @pytest.mark.parametrize("changes,reason", [
     ({"symbol": "../US30"}, "invalid_symbol"),
     ({"account_id": 0}, "invalid_demo_account"),
-    ({"start": "2026-10-19T00:01:00Z"}, "invalid_utc_m5_boundary"),
-    ({"start": "2026-10-19T00:00:00"}, "invalid_utc_m5_boundary"),
-    ({"start": "2026-10-19T00:00:00+01:00"}, "invalid_utc_m5_boundary"),
+    ({"start": "2025-10-19T00:01:00Z"}, "invalid_utc_m5_boundary"),
+    ({"start": "2025-10-19T00:00:00"}, "invalid_utc_m5_boundary"),
+    ({"start": "2025-10-19T00:00:00+01:00"}, "invalid_utc_m5_boundary"),
     ({"end": START}, "invalid_window_length"),
-    ({"end": "2026-10-20T00:05:00Z"}, "invalid_window_length"),
-    ({"start": "2026-12-06T00:00:00Z", "end": "2026-12-06T01:00:00Z"},
+    ({"end": "2025-10-20T00:05:00Z"}, "invalid_window_length"),
+    ({"start": "2025-12-06T00:00:00Z", "end": "2025-12-06T01:00:00Z"},
      "window_not_completed_or_out_of_protocol_range"),
 ])
 def test_window_validation(changes, reason):
@@ -221,3 +221,12 @@ def test_receipt_inside_repo_denied(monkeypatch, tmp_path):
     monkeypatch.setattr(probe, "ROOT", tmp_path)
     with pytest.raises(probe.HistoryProbeError, match="receipt_requires_existing_directory_outside_repository"):
         probe._output_path(tmp_path / "receipt.json")
+
+
+def test_publication_failure_leaves_no_partial_receipt(tmp_path, monkeypatch):
+    def fail(*args):
+        raise OSError("hard links unavailable")
+    monkeypatch.setattr(probe.os, "link", fail)
+    with pytest.raises(OSError):
+        probe._publish(tmp_path / "receipt.json", {"rows": []})
+    assert not list(tmp_path.iterdir())
