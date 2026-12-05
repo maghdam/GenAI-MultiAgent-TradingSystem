@@ -376,7 +376,7 @@ def test_archive_count_limit_and_existing_archive_not_overwritten(cache, monkeyp
 def test_archive_arguments_optional_in_existing_tool_schema():
     tools = asyncio.run(gateway.create_server(
         enable_cached_backtests=True, enable_chat_drafts=True, enable_full_source=True).list_tools())
-    assert {t.name for t in tools} == {auth.CHAT_DRAFT_TOOL, auth.BACKTEST_TOOL, auth.FULL_SOURCE_TOOL}
+    assert {t.name for t in tools} == {auth.CHAT_DRAFT_TOOL, auth.BACKTEST_TOOL, auth.FULL_SOURCE_TOOL, auth.DATA_QUALITY_TOOL}
     schema = next(t.input_schema for t in tools if t.name == auth.BACKTEST_TOOL)
     assert {"archive_data", "archive_sha256"} <= set(schema["properties"])
     assert not {"archive_data", "archive_sha256"} & set(schema.get("required", []))
