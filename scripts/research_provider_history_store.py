@@ -85,6 +85,13 @@ def load_receipt(path, expected_sha):
     with path.open("rb") as stream:
         raw = stream.read(MAX_BYTES + 1)
     require(len(raw) <= MAX_BYTES and digest(raw) == expected_sha, "receipt_hash_mismatch")
+    return validate_receipt_bytes(raw, expected_sha)
+
+
+def validate_receipt_bytes(raw, expected_sha):
+    require(type(expected_sha) is str and re.fullmatch(r"[0-9a-f]{64}", expected_sha),
+            "expected_receipt_sha_required")
+    require(len(raw) <= MAX_BYTES and digest(raw) == expected_sha, "receipt_hash_mismatch")
     data = json.loads(raw, object_pairs_hook=unique_object)
     require(type(data) is dict, "invalid_receipt")
     require(data.get("schema") == SCHEMA and data.get("provider") == "ctrader_open_api"
