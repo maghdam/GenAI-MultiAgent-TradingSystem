@@ -89,7 +89,9 @@ def _request_once(ctd, account_id, symbol, start, end):
     request = ProtoOAGetTrendbarsReq(
         ctidTraderAccountId=account_id, symbolId=sid, period=ProtoOATrendbarPeriod.M5,
         fromTimestamp=int(start.timestamp()*1000), toTimestamp=int(end.timestamp()*1000)-1,
-        count=count,
+        # Range-only request: count asks for bars backward from toTimestamp
+        # and field evidence showed it can extend before fromTimestamp.
+        # Keep the nominal slot count as a local response limit instead.
     )
     event = threading.Event()
     box = {}
@@ -140,16 +142,22 @@ def _request_once(ctd, account_id, symbol, start, end):
     seen = set()
     for bar in response.trendbar:
         if not bar.HasField("utcTimestampInMinutes") or not bar.HasField("low"):
-            raise HistoryProbeError("invalid_provider_bar")
+            raise HistoryProbeError("invalid_provider_bar_missing_fields")
         stamp = datetime.fromtimestamp(bar.utcTimestampInMinutes * 60, UTC)
         opening, high, low, close = (
             (bar.low + bar.deltaOpen)/100_000, (bar.low + bar.deltaHigh)/100_000,
             bar.low/100_000, (bar.low + bar.deltaClose)/100_000,
         )
-        if (not start <= stamp < end or (stamp - start) % STEP != timedelta(0)
-            or stamp in seen or not 0 < low <= min(opening, close) <= max(opening, close) <= high
-            or bar.volume < 0):
-            raise HistoryProbeError("invalid_provider_bar")
+        if not start <= stamp < end:
+            raise HistoryProbeError("invalid_provider_bar_outside_window")
+        if (stamp - start) % STEP != timedelta(0):
+            raise HistoryProbeError("invalid_provider_bar_off_grid")
+        if stamp in seen:
+            raise HistoryProbeError("invalid_provider_bar_duplicate")
+        if not 0 < low <= min(opening, close) <= max(opening, close) <= high:
+            raise HistoryProbeError("invalid_provider_bar_ohlc")
+        if bar.volume < 0:
+            raise HistoryProbeError("invalid_provider_bar_volume")
         seen.add(stamp)
         rows.append([stamp.isoformat(), opening, high, low, close, bar.volume])
     rows.sort(key=lambda row: row[0])
