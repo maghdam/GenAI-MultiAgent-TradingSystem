@@ -93,7 +93,8 @@ def test_one_exact_request_and_provenance():
     assert req.period == ProtoOATrendbarPeriod.M5
     assert req.fromTimestamp == int(start.timestamp()*1000)
     assert req.toTimestamp == int(end.timestamp()*1000)-1
-    assert req.count == 288 and opts["responseTimeoutInSeconds"] == 10
+    assert not req.HasField("count")
+    assert opts["responseTimeoutInSeconds"] == 10
     assert result["account_type"] == "demo"
     assert result["provider_symbol_id"] == SID
     assert result["broker_title"] == "Synthetic broker"
@@ -158,10 +159,13 @@ def test_preflight_denies_without_sending(change, reason):
     ("truncated", "provider_response_truncated_or_oversized"),
     ("oversized", "provider_response_truncated_or_oversized"),
     ("uninitialized", "unexpected_provider_response"),
-    ("out_of_range", "invalid_provider_bar"),
-    ("off_grid", "invalid_provider_bar"),
-    ("duplicate", "invalid_provider_bar"),
-    ("invalid_high", "invalid_provider_bar"),
+    ("out_of_range", "invalid_provider_bar_outside_window"),
+    ("before_range", "invalid_provider_bar_outside_window"),
+    ("off_grid", "invalid_provider_bar_off_grid"),
+    ("duplicate", "invalid_provider_bar_duplicate"),
+    ("invalid_high", "invalid_provider_bar_ohlc"),
+    ("missing_low", "invalid_provider_bar_missing_fields"),
+    ("missing_timestamp", "invalid_provider_bar_missing_fields"),
     ("wrong_response", "unexpected_provider_response"),
     ("error", "provider_request_failed"),
     ("session_change", "demo_session_changed"),
@@ -187,6 +191,12 @@ def test_response_denials_no_fallback(change, reason, monkeypatch):
         res.ClearField("ctidTraderAccountId")
     elif change == "out_of_range":
         res.trendbar[0].utcTimestampInMinutes = int(window()[1].timestamp()/60)
+    elif change == "before_range":
+        res.trendbar[0].utcTimestampInMinutes = int(window()[0].timestamp()/60)-5
+    elif change == "missing_low":
+        res.trendbar[0].ClearField("low")
+    elif change == "missing_timestamp":
+        res.trendbar[0].ClearField("utcTimestampInMinutes")
     elif change == "off_grid":
         res.trendbar[0].utcTimestampInMinutes += 1
     elif change == "duplicate":
@@ -224,6 +234,30 @@ def test_optional_provider_flag(supported, present, value, expected):
     if supported:
         msg.hasMore = value
     assert probe._provider_has_more(msg) is expected
+
+
+def test_full_count_response_spilling_before_window_is_rejected(receipt_dir, monkeypatch):
+    # Reproduce the reported 288-bar response spanning a 25-hour range.
+    # The missing hour is synthetic, not a claim about the provider session.
+    res = response()
+    res.ClearField("trendbar")
+    minute = int(window()[0].timestamp()/60)
+    for offset in range(-60, 1440, 5):
+        if 60 <= offset < 120:
+            continue
+        res.trendbar.add(utcTimestampInMinutes=minute+offset, low=4000000000,
+                         deltaOpen=100000, deltaHigh=300000,
+                         deltaClose=200000, volume=10)
+    assert len(res.trendbar) == 288
+    ctd = fake_ctd(res)
+    monkeypatch.setattr(probe, "_connect_demo", lambda *args: ctd)
+    path = receipt_dir / "receipt.json"
+    assert probe.main(["--symbol", "US30", "--start", START, "--end", END,
+                       "--account-id", str(ACCOUNT), "--output", str(path),
+                       "--fetch-demo-history"]) == 2
+    assert len(ctd.client.requests) == 1
+    assert not path.exists()
+    assert not list(receipt_dir.iterdir())
 
 
 def test_empty_response_not_calendar_evidence():
