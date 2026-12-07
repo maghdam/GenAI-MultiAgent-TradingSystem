@@ -76,13 +76,15 @@ def _provider_has_more(response):
     return response.hasMore if response.HasField("hasMore") else None
 
 
-def _request_once(ctd, account_id, symbol, start, end):
+def _request_once(ctd, account_id, symbol, start, end, *, expected_identity=None):
     from ctrader_open_api.messages.OpenApiMessages_pb2 import (
         ProtoOAGetTrendbarsReq, ProtoOAGetTrendbarsRes,
     )
     from ctrader_open_api.messages.OpenApiModelMessages_pb2 import ProtoOATrendbarPeriod
 
     client, sid, broker_title = _demo_identity(ctd, account_id, symbol)
+    if expected_identity is not None and (client, sid, broker_title) != expected_identity:
+        raise HistoryProbeError("demo_session_changed")
     if not getattr(ctd.reactor, "running", False):
         raise HistoryProbeError("demo_reactor_not_running")
     count = int((end - start) / STEP)
