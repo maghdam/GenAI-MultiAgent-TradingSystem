@@ -600,7 +600,9 @@ def init_db() -> None:
                 expires_at_epoch INTEGER NOT NULL,
                 state TEXT NOT NULL CHECK(state IN ('pending', 'approved', 'consumed')),
                 approved_at_epoch INTEGER,
-                consumed_at_epoch INTEGER
+                consumed_at_epoch INTEGER,
+                approval_purpose TEXT NOT NULL DEFAULT 'create_new'
+                    CHECK(approval_purpose IN ('create_new', 'adopt_existing'))
             )
             """
         )
