@@ -225,3 +225,31 @@ def test_legacy_ledger_migration_preserves_existing_row():
     row = rows()[1][0]
     assert row["approval_purpose"] == "create_new"
     assert row["state"] == "consumed" and row["source_sha256"] == HASH
+
+
+def test_create_new_consumer_rejects_adoption_purpose_even_if_approved(saved):
+    # Such a row is never emitted by the adoption workflow; test separation
+    # independently from the consumed-state guard.
+    req = approvals.request_draft_approval(NAME, SOURCE.decode())
+    with storage.get_db() as db:
+        db.execute("""UPDATE studio_draft_approval_requests
+                      SET state='approved', approval_purpose='adopt_existing'
+                      WHERE request_id=?""", (req["request_id"],))
+        db.commit()
+    before = rows()
+    with pytest.raises(approvals.DraftApprovalError, match="approval_not_available"):
+        approvals.consume_approved_once(req["request_id"], NAME, SOURCE.decode())
+    assert rows() == before
+
+
+def test_reference_is_eligible_for_canonical_review(monkeypatch):
+    from pathlib import Path
+
+    directory = Path(__file__).resolve().parents[1] / "strategies_generated"
+    monkeypatch.setattr(drafts, "STRATEGY_DIR", directory)
+    candidate = review._read_candidate(
+        "us500_ny_orb_m15_v1",
+        "77f6b978e19754e92c0ece72576f04a0ff38e1b5a7db7c1b0dffcf5afb70b633",
+    )
+    assert len(candidate.canonical_bytes) == 2320
+    assert rows() == ([], [], [], [])
