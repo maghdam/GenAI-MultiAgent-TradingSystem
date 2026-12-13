@@ -3339,11 +3339,11 @@ Actual native `inspect_studio_research_data_quality` call then completed, isErro
 
 ## 53. Package D — Practical authenticated research: ORB-001
 
-**Status:** 🟨 In progress; D.1 implementation verified on Windows and in CI, final documentation release gate pending. ORB-001 remains blocked for actual research. Preserve the original research-only US500 M15 ORB reference from PR #148; no trading or lifecycle promotion.
+**Status:** 🟨 In progress; D.1 released and synchronized, D.2 implementation ready for validation. ORB-001 remains blocked for actual research. Preserve the original research-only US500 M15 ORB reference from PR #148; no trading or lifecycle promotion.
 
 ### D.1 — Deterministic source identity on Windows
 
-**Status:** ✅ Implementation verified 2026-12-13. PR #188, exact implementation head `4bc8551eae7e8dc2214b5fb2525ed67f48440b41`, baseline `6cd079896d72a23fafb149d08e0a7ba57321214e` (CI #773 passed). Release pending final documentation-head verification and CI.
+**Status:** ✅ Released and synchronized 2026-12-13. PR #188, exact implementation head `4bc8551eae7e8dc2214b5fb2525ed67f48440b41`, baseline `6cd079896d72a23fafb149d08e0a7ba57321214e` (CI #773 passed). Final documentation head `8a1b150b33548c2f66cf0c97b3f9179907569c47` passed operator release check and CI #775 (49161513102); squash merged as `0d2d0d442c4af9bc874c419740880d8899e134d3`, post-merge CI #776 (49162257899) passed. Operator confirmed clean synchronized main, canonical 2,320-byte SHA and LF attributes.
 
 **Scope:** Add a single-file LF checkout rule in `.gitattributes` for `backend/strategies_generated/us500_ny_orb_m15_v1.py`, plus four regression cases covering canonical raw bytes/lifecycle hash and fail-closed CRLF, BOM and tampered-byte rejection. No strategy source, authentication policy, runtime, database, provider, or frontend changes.
 
@@ -3356,7 +3356,13 @@ Actual native `inspect_studio_research_data_quality` call then completed, isErro
 
 ### D.2 — Explicit operator review and adoption of existing saved research strategies
 
-**Status:** ⬜ Next after D.1 release and clean main sync. Operator's investigation found zero lifecycle, independent approval and delegated-save records for the original ORB reference. Existing save/backtest registration does not establish independent approval; existing approved/delegated creation refuses existing names. Investigate and implement the smallest operator-only adoption path for an existing canonical source with no lifecycle, retaining exact-byte checks and explicit adoption-bound independent review, transactional registration/approval consumption, conflict/replay/stale-source rejection and unchanged original file. No fabricated delegated evidence, automatic registration, broad MCP write capability or weakened authentication. Scope and tests to be finalized after reviewing existing services. No actual adoption before implementation validation, release and explicit operator authorization.
+**Status:** 🧪 Implementation candidate; local regression and exact-head CI pending. No actual adoption authorized yet.
+
+Operator's investigation found zero lifecycle, independent approval and delegated-save records for the original ORB reference. Existing save/backtest registration does not establish independent approval; existing approved/delegated creation refuses existing names.
+
+**Scoped implementation:** `python -m scripts.review_existing_studio_draft --strategy <name> --source-sha256 <exact-sha256>` in an independent, operator-owned interactive console. Fixed saved-strategy directory, bounded regular unlinked file, exact raw hash, canonical UTF-8 and existing source policy, no hidden control characters. Complete source shown locally; explicit `ADOPT <name> <full-sha256>` confirmation within existing 120-second approval limit. No approval request is made available for later consumption: one version-1 draft and one consumed independent approval with `approval_purpose=adopt_existing` commit together under the existing immediate SQLite transaction. Existing proposal rows migrate to `create_new` and their consumers enforce that purpose. Existing research provenance query and exact-byte reader remain unchanged. Source rechecked before writes and immediately before commit; file never rewritten. No lifecycle evidence or delegated-save record fabricated. First release rejects any pre-existing lifecycle, approval or delegated-save history for the name (including expired proposals); no overwrite, replay, promotion, HTTP/MCP tool or automatic registration.
+
+**Operator boundary:** Run manually outside Codex/agent shells, with runtime and other strategy/database writers stopped. Review complete source locally; do not share private source or credentials. The terminal confirmation is not an OS security boundary against arbitrary same-user code. SQLite transactions cannot lock external file edits; the source is rechecked, and later research still verifies exact bytes. Normal storage initialization may migrate the approval schema on first use; cancellation creates no adoption/lifecycle rows. Unknown commit outcome requires manual inspection, no automatic retry. Synthetic tests cover source identity, approval denial/expiry, governance conflicts, source change during review and commit, atomic rollback, purpose isolation and legacy schema migration. Actual ORB canonical review checked without adoption in tests. After local and CI verification, separate explicit field authorization is required for one actual adoption; then verify matching draft and consumed adoption approval with read-only evidence. No research execution or broker access as part of D.2.
 
 ### Subsequent proposed Package D gates (not started)
 
