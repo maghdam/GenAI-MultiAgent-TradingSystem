@@ -1,0 +1,2 @@
+# Exact-byte authenticated research reference: preserve LF on Windows checkout.
+backend/strategies_generated/us500_ny_orb_m15_v1.py text eol=lf
