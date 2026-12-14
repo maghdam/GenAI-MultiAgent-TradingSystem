@@ -21,6 +21,7 @@ UTC = timezone.utc
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = "tradeagent.ctrader_history_probe.v1"
 STEP = timedelta(minutes=5)
+TIMEFRAME_MINUTES = {"M5": 5, "M15": 15}
 MAX_WINDOW = timedelta(days=1)
 
 
@@ -28,24 +29,33 @@ class HistoryProbeError(ValueError):
     """Fixed error code; no credentials or upstream exception dumps."""
 
 
-def _utc_boundary(value):
+def _step(timeframe):
+    if type(timeframe) is not str or timeframe not in TIMEFRAME_MINUTES:
+        raise HistoryProbeError("unsupported_timeframe")
+    return timedelta(minutes=TIMEFRAME_MINUTES[timeframe])
+
+
+def _utc_boundary(value, *, timeframe="M5"):
+    _step(timeframe)
     try:
         stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
         if (stamp.utcoffset() != timedelta(0) or stamp.second or stamp.microsecond
-            or stamp.minute % 5 or stamp.year < 1970):
+            or stamp.minute % TIMEFRAME_MINUTES[timeframe] or stamp.year < 1970):
             raise ValueError()
         return stamp.astimezone(UTC)
     except (AttributeError, TypeError, ValueError):
-        raise HistoryProbeError("invalid_utc_m5_boundary") from None
+        raise HistoryProbeError(f"invalid_utc_{timeframe.lower()}_boundary") from None
 
 
-def validate_window(symbol, start, end, account_id, *, now=None):
+def validate_window(symbol, start, end, account_id, *, now=None, timeframe="M5"):
+    step = _step(timeframe)
     if type(symbol) is not str or not re.fullmatch(r"[A-Z0-9._-]{2,32}", symbol):
         raise HistoryProbeError("invalid_symbol")
     if type(account_id) is not int or not 0 < account_id <= 2**63 - 1:
         raise HistoryProbeError("invalid_demo_account")
-    start, end = _utc_boundary(start), _utc_boundary(end)
-    if not STEP <= end - start <= MAX_WINDOW:
+    start, end = (_utc_boundary(start, timeframe=timeframe),
+                  _utc_boundary(end, timeframe=timeframe))
+    if not step <= end - start <= MAX_WINDOW:
         raise HistoryProbeError("invalid_window_length")
     if end > (now or datetime.now(UTC)) or int(end.timestamp()*1000) > 2147483646000:
         raise HistoryProbeError("window_not_completed_or_out_of_protocol_range")
@@ -76,7 +86,11 @@ def _provider_has_more(response):
     return response.hasMore if response.HasField("hasMore") else None
 
 
-def _request_once(ctd, account_id, symbol, start, end, *, expected_identity=None):
+def _request_once(ctd, account_id, symbol, start, end, *, expected_identity=None, timeframe="M5"):
+    step = _step(timeframe)
+    # Direct callers receive the same bounded-window checks as the CLI.
+    start, end = validate_window(symbol, start.isoformat(), end.isoformat(),
+                                 account_id, timeframe=timeframe)
     from ctrader_open_api.messages.OpenApiMessages_pb2 import (
         ProtoOAGetTrendbarsReq, ProtoOAGetTrendbarsRes,
     )
@@ -87,9 +101,9 @@ def _request_once(ctd, account_id, symbol, start, end, *, expected_identity=None
         raise HistoryProbeError("demo_session_changed")
     if not getattr(ctd.reactor, "running", False):
         raise HistoryProbeError("demo_reactor_not_running")
-    count = int((end - start) / STEP)
+    count = (end - start) // step
     request = ProtoOAGetTrendbarsReq(
-        ctidTraderAccountId=account_id, symbolId=sid, period=ProtoOATrendbarPeriod.M5,
+        ctidTraderAccountId=account_id, symbolId=sid, period=ProtoOATrendbarPeriod.Value(timeframe),
         fromTimestamp=int(start.timestamp()*1000), toTimestamp=int(end.timestamp()*1000)-1,
         # Range-only request: count asks for bars backward from toTimestamp
         # and field evidence showed it can extend before fromTimestamp.
@@ -152,7 +166,7 @@ def _request_once(ctd, account_id, symbol, start, end, *, expected_identity=None
         )
         if not start <= stamp < end:
             raise HistoryProbeError("invalid_provider_bar_outside_window")
-        if (stamp - start) % STEP != timedelta(0):
+        if (stamp - start) % step != timedelta(0):
             raise HistoryProbeError("invalid_provider_bar_off_grid")
         if stamp in seen:
             raise HistoryProbeError("invalid_provider_bar_duplicate")
@@ -167,7 +181,7 @@ def _request_once(ctd, account_id, symbol, start, end, *, expected_identity=None
     return {
         "schema": SCHEMA, "provider": "ctrader_open_api", "account_type": "demo",
         "account_id": account_id, "broker_title": broker_title,
-        "symbol": symbol, "provider_symbol_id": sid, "timeframe": "M5",
+        "symbol": symbol, "provider_symbol_id": sid, "timeframe": timeframe,
         "response_symbol_id_present": response.HasField("symbolId"),
         "provider_has_more_supported": "hasMore" in response.DESCRIPTOR.fields_by_name,
         "requested_start_utc": start.isoformat(), "requested_end_exclusive_utc": end.isoformat(),
@@ -234,20 +248,23 @@ def _connect_demo(account_id, symbol):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--symbol", required=True)
-    parser.add_argument("--start", required=True, help="UTC inclusive M5 boundary")
-    parser.add_argument("--end", required=True, help="UTC exclusive M5 boundary, max 24h")
+    parser.add_argument("--timeframe", choices=tuple(TIMEFRAME_MINUTES), default="M5")
+    parser.add_argument("--start", required=True, help="UTC inclusive selected timeframe boundary")
+    parser.add_argument("--end", required=True, help="UTC exclusive selected timeframe boundary, max 24h")
     parser.add_argument("--account-id", required=True, type=int, help="Explicit Demo account ID, local only")
     parser.add_argument("--output", required=True, help="New local JSON file outside the repository")
     parser.add_argument("--fetch-demo-history", action="store_true",
                         help="Explicitly authorize one historical read via a new Demo session")
     args = parser.parse_args(argv)
     try:
-        start, end = validate_window(args.symbol, args.start, args.end, args.account_id)
+        start, end = validate_window(args.symbol, args.start, args.end, args.account_id,
+                                     timeframe=args.timeframe)
         path = _output_path(args.output)
         if not args.fetch_demo_history:
             raise HistoryProbeError("explicit_demo_history_opt_in_required")
         ctd = _connect_demo(args.account_id, args.symbol)
-        result = _request_once(ctd, args.account_id, args.symbol, start, end)
+        result = _request_once(ctd, args.account_id, args.symbol, start, end,
+                               timeframe=args.timeframe)
         _publish(path, result)
         print("HISTORY PROBE COMPLETED:",
               result["observed_bars"], "observed /", result["nominal_calendar_slots"],
