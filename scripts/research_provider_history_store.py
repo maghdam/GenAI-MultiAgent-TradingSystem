@@ -22,6 +22,7 @@ SCHEMA = "tradeagent.ctrader_history_probe.v1"
 APP_ID = 0x54414853
 VERSION = 1
 STEP = timedelta(minutes=5)
+TIMEFRAME_MINUTES = {"M5": 5, "M15": 15}
 MAX_BYTES = 1024 * 1024
 MAX_INT = 2**63 - 1
 
@@ -51,7 +52,14 @@ def unique_object(pairs):
     return result
 
 
-def utc(value, *, aligned=True):
+def timeframe_step(timeframe):
+    require(type(timeframe) is str and timeframe in TIMEFRAME_MINUTES,
+            "unsupported_timeframe")
+    return timedelta(minutes=TIMEFRAME_MINUTES[timeframe])
+
+
+def utc(value, *, aligned=True, timeframe="M5"):
+    timeframe_step(timeframe)
     require(type(value) is str, "invalid_timestamp")
     try:
         stamp = datetime.fromisoformat(value)
@@ -60,7 +68,7 @@ def utc(value, *, aligned=True):
     require(stamp.utcoffset() == timedelta(0) and stamp.isoformat() == value,
             "invalid_timestamp")
     if aligned:
-        require(stamp.minute % 5 == stamp.second == stamp.microsecond == 0,
+        require(stamp.minute % TIMEFRAME_MINUTES[timeframe] == stamp.second == stamp.microsecond == 0,
                 "invalid_timestamp")
     return stamp
 
@@ -78,24 +86,27 @@ def safe_path(value):
     return path
 
 
-def load_receipt(path, expected_sha):
+def load_receipt(path, expected_sha, *, timeframe="M5"):
+    timeframe_step(timeframe)
     require(type(expected_sha) is str and re.fullmatch(r"[0-9a-f]{64}", expected_sha),
             "expected_receipt_sha_required")
     require(path.is_file() and path.suffix == ".json", "receipt_file_required")
     with path.open("rb") as stream:
         raw = stream.read(MAX_BYTES + 1)
     require(len(raw) <= MAX_BYTES and digest(raw) == expected_sha, "receipt_hash_mismatch")
-    return validate_receipt_bytes(raw, expected_sha)
+    return validate_receipt_bytes(raw, expected_sha, timeframe=timeframe)
 
 
-def validate_receipt_bytes(raw, expected_sha):
+def validate_receipt_bytes(raw, expected_sha, *, timeframe="M5"):
+    # Explicit selection prevents M5-only downstream consumers from accepting M15.
+    step = timeframe_step(timeframe)
     require(type(expected_sha) is str and re.fullmatch(r"[0-9a-f]{64}", expected_sha),
             "expected_receipt_sha_required")
     require(len(raw) <= MAX_BYTES and digest(raw) == expected_sha, "receipt_hash_mismatch")
     data = json.loads(raw, object_pairs_hook=unique_object)
     require(type(data) is dict, "invalid_receipt")
     require(data.get("schema") == SCHEMA and data.get("provider") == "ctrader_open_api"
-            and data.get("account_type") == "demo" and data.get("timeframe") == "M5",
+            and data.get("account_type") == "demo" and data.get("timeframe") == timeframe,
             "unsupported_receipt_identity")
     require(positive_id(data.get("account_id")) and positive_id(data.get("provider_symbol_id"))
             and type(data.get("symbol")) is str
@@ -112,18 +123,18 @@ def validate_receipt_bytes(raw, expected_sha):
             and data.get("coverage_verified") is False
             and data.get("session_calendar_verified") is False,
             "invalid_coverage_metadata")
-    start = utc(data.get("requested_start_utc"))
-    end = utc(data.get("requested_end_exclusive_utc"))
-    fetched = utc(data.get("fetched_at_utc"), aligned=False)
+    start = utc(data.get("requested_start_utc"), timeframe=timeframe)
+    end = utc(data.get("requested_end_exclusive_utc"), timeframe=timeframe)
+    fetched = utc(data.get("fetched_at_utc"), aligned=False, timeframe=timeframe)
     require(datetime(1970, 1, 1, tzinfo=timezone.utc) <= start < end <= fetched
-            and STEP <= end-start <= timedelta(days=1), "invalid_window")
-    count = (end-start) // STEP
+            and step <= end-start <= timedelta(days=1), "invalid_window")
+    count = (end-start) // step
     rows = data.get("rows")
     require(type(rows) is list and len(rows) <= count, "invalid_rows")
     previous = None
     for row in rows:
         require(type(row) is list and len(row) == 6, "invalid_row")
-        stamp = utc(row[0])
+        stamp = utc(row[0], timeframe=timeframe)
         require(start <= stamp < end and (previous is None or stamp > previous),
                 "invalid_row_order_or_bounds")
         previous = stamp
@@ -242,6 +253,8 @@ def import_receipt(path, data, raw):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--receipt", required=True)
+    parser.add_argument("--timeframe", choices=tuple(TIMEFRAME_MINUTES), default="M5",
+                        help="Explicit expected receipt timeframe; default M5")
     parser.add_argument("--expected-receipt-sha256", required=True)
     parser.add_argument("--store", required=True)
     parser.add_argument("--import-receipt", action="store_true")
@@ -249,7 +262,8 @@ def main(argv=None):
     try:
         require(args.import_receipt, "explicit_import_opt_in_required")
         receipt, store = safe_path(args.receipt), safe_path(args.store)
-        data, raw = load_receipt(receipt, args.expected_receipt_sha256)
+        data, raw = load_receipt(receipt, args.expected_receipt_sha256,
+                                 timeframe=args.timeframe)
         result = import_receipt(store, data, raw)
         print(json.dumps(result, sort_keys=True))
         return 0
