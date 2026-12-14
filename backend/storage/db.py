@@ -600,10 +600,23 @@ def init_db() -> None:
                 expires_at_epoch INTEGER NOT NULL,
                 state TEXT NOT NULL CHECK(state IN ('pending', 'approved', 'consumed')),
                 approved_at_epoch INTEGER,
-                consumed_at_epoch INTEGER
+                consumed_at_epoch INTEGER,
+                approval_purpose TEXT NOT NULL DEFAULT 'create_new'
+                    CHECK(approval_purpose IN ('create_new', 'adopt_existing'))
             )
             """
         )
+        # Existing-source adoption is a distinct, atomic local review action.
+        # Legacy proposal rows retain their original create-new meaning.
+        approval_columns = {
+            row[1] for row in cur.execute("PRAGMA table_info(studio_draft_approval_requests)")
+        }
+        if "approval_purpose" not in approval_columns:
+            cur.execute(
+                "ALTER TABLE studio_draft_approval_requests ADD COLUMN "
+                "approval_purpose TEXT NOT NULL DEFAULT 'create_new' "
+                "CHECK(approval_purpose IN ('create_new', 'adopt_existing'))"
+            )
         cur.execute(
             """
             CREATE INDEX IF NOT EXISTS idx_studio_draft_approval_expires

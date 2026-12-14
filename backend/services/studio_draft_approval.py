@@ -110,7 +110,7 @@ def _read_pending(request_id: str):
         with get_db() as db:
             row = db.execute(
                 """SELECT strategy, source_sha256, state, expires_at_epoch
-                   FROM studio_draft_approval_requests WHERE request_id = ?""",
+                   FROM studio_draft_approval_requests WHERE request_id = ? AND approval_purpose='create_new'""",
                 (request_id,),
             ).fetchone()
     except Exception:
@@ -170,7 +170,7 @@ def _approve_reviewed_candidate(request_id: str, candidate: DraftCandidate) -> d
         with _write_transaction() as db:
             fresh = db.execute(
                 """SELECT strategy, source_sha256, state, expires_at_epoch
-                   FROM studio_draft_approval_requests WHERE request_id = ?""",
+                   FROM studio_draft_approval_requests WHERE request_id = ? AND approval_purpose='create_new'""",
                 (request_id,),
             ).fetchone()
             if (
@@ -217,7 +217,7 @@ def _consume_in_transaction(db, request_id: str, candidate: DraftCandidate, now:
     request_id = _request_id(request_id)
     row = db.execute(
         """SELECT strategy, source_sha256, state, expires_at_epoch
-           FROM studio_draft_approval_requests WHERE request_id = ?""",
+           FROM studio_draft_approval_requests WHERE request_id = ? AND approval_purpose='create_new'""",
         (request_id,),
     ).fetchone()
     if row is None or row["state"] != "approved":
@@ -242,7 +242,7 @@ def _verify_consumed_before_commit(db, request_id: str, candidate: DraftCandidat
     """Recheck tuple and expiry immediately before a file/DB commit."""
     row = db.execute(
         """SELECT strategy, source_sha256, state, expires_at_epoch
-           FROM studio_draft_approval_requests WHERE request_id = ?""",
+           FROM studio_draft_approval_requests WHERE request_id = ? AND approval_purpose='create_new'""",
         (_request_id(request_id),),
     ).fetchone()
     if row is None or row["state"] != "consumed":
