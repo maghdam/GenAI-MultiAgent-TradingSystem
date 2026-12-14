@@ -3339,7 +3339,7 @@ Actual native `inspect_studio_research_data_quality` call then completed, isErro
 
 ## 53. Package D — Practical authenticated research: ORB-001
 
-**Status:** 🟨 In progress; D.1 released and synchronized, D.2 implementation ready for validation. ORB-001 remains blocked for actual research. Preserve the original research-only US500 M15 ORB reference from PR #148; no trading or lifecycle promotion.
+**Status:** 🟨 In progress; D.1 and D.2 released and field-verified; D.3 implementation candidate. ORB-001 remains blocked for actual research. Preserve the original research-only US500 M15 ORB reference from PR #148; no trading or lifecycle promotion.
 
 ### D.1 — Deterministic source identity on Windows
 
@@ -3356,7 +3356,7 @@ Actual native `inspect_studio_research_data_quality` call then completed, isErro
 
 ### D.2 — Explicit operator review and adoption of existing saved research strategies
 
-**Status:** ✅ Implementation verified 2026-12-14; release and actual operator adoption field gate pending. ORB-001 remains blocked for actual research.
+**Status:** ✅ Released and field-verified 2026-12-14. ORB-001 remains blocked by data readiness, not source identity or draft approval.
 
 Operator's investigation found zero lifecycle, independent approval and delegated-save records for the original ORB reference. Existing save/backtest registration does not establish independent approval; existing approved/delegated creation refuses existing names.
 
@@ -3366,12 +3366,18 @@ Operator's investigation found zero lifecycle, independent approval and delegate
 
 **Implementation verification / work log (2026-12-14):** PR #189 exact implementation head `c3a471af23ee2ec3d45ddf7935439e820d67bea7`, baseline `0d2d0d442c4af9bc874c419740880d8899e134d3`. Operator passed the Windows validation twice: 30/30 focused adoption tests, approval/research regression at 100% with one skip shown, full backend regression at 100% with one skip shown (skip reason not established), unchanged raw ORB SHA-256, LF attributes, diff check and clean synchronized branch. Independently verified exact-head GitHub CI #777 (49166233058) completed successfully. Operator also launched the actual adoption CLI before release; pasted output confirms full source display, exact hash and 2,320 bytes, ending at the interactive `Adoption:` prompt. No confirmation or committed adoption outcome shown; actual adoption is not verified. Instruct operator to cancel the prompt if still open, not approve on the unreleased branch. Normal storage initialization may already have migrated the actual approval ledger; no direct database observation. Final documentation-only check and matching CI before merge; no duplicate local regressions. After clean main sync, separately authorize actual adoption only if no existing governance rows and other writers stopped, then verify exact source, version-1 draft and consumed `adopt_existing` approval read-only; do not retry an ambiguous outcome. No actual strategy execution, broker request or holdout evaluation.
 
-### Subsequent proposed Package D gates (not started)
+**Release and actual adoption field verification (2026-12-14):** Operator passed final documentation-only local check at `a76a3e87b66a3637047ecf964e590fa30e2de8f5`; exact-head CI #778 (49275654911) passed; PR #189 squash merged as `3e94aec07445669f158ffdd0c8c2c691dd612905`; post-merge CI #779 (49327247065) passed. Clean synchronized main, unchanged LF source and migrated approval schema confirmed. Pre-adoption read-only inspection found no lifecycle, approval, delegated-save or evidence rows. Operator independently confirmed the exact original source at the released CLI prompt; receipt reported consumed `adopt_existing` approval, independently reviewed draft v1, source_rewritten=false. Subsequent read-only verification returned adoption_verified=true, exactly one matching draft v1 and consumed adoption approval, approved_at_epoch=consumed_at_epoch=1797280884 < expires_at_epoch=1797280963, zero delegated saves/evidence/transitions, unchanged 2,320-byte source and canonical SHA-256, clean main. Operator-pasted local evidence, not direct DB access. No actual research backtest or broker/trading action reported. Existing authenticated eligibility requirements are satisfied by these records; no new native tool call made. Do not repeat adoption.
 
-- D.3: Extend bounded provider receipt acquisition and validation to M15 while preserving M5 contracts.
+### D.3 — Bounded provider M15 acquisition and receipt storage
+
+**Status:** 🧪 Implementation candidate; local and CI validation pending. No actual historical acquisition authorized in this change.
+
+Extend the existing one-window Demo-only history CLI and offline receipt importer with explicit `--timeframe M15`; default remains M5. Native provider period, UTC grid, nominal count (96 per 24h vs 288 for M5), completed-window bounds, response identity and receipt validation follow the selected timeframe. Keep the existing v1 receipt format and provider store schema; scope keys already include timeframe. The importer requires the selected timeframe to match the receipt, with default M5 also for the Python validation/loading APIs, so existing US30 M5 planner, executor and benchmark remain fail-closed for M15. Preserve receipt hashing, range-only requests, one-day maximum, explicit Demo opt-in, offline import opt-in, scope isolation, conflict checks and external local storage. No calendar or provider finalization attestation implied by completed nominal windows; coverage and session calendar remain unverified. Synthetic protobuf and SQLite tests only; no real market acquisition, broker session, or strategy execution. After implementation release, separately authorize a bounded Demo US500 M15 receipt and offline import field test before declaring provider acquisition operational. D.4 will connect verified history to Studio; no changes to current research runtime here.
+
+### Subsequent proposed Package D gates (not started)
 - D.4: Integrate exact provenance-backed provider history with Studio research; no fallback to unverified cache.
 - D.5: Development-only ORB session coverage and terminal-position handling diagnostics.
 - D.6: Separately authorized single exploratory ORB development backtest with fixed costs and unchanged baseline, no optimization or holdout evaluation.
 - D.7/D.8: Larger-sample robustness and supervised Demo evaluation only after research evidence warrants it.
 
-**Research readiness evidence:** Operator's read-only audit found 1,188 US500 M15 cached bars, 831 development bars, eight NY-local dates with all 25 nominal 09:30–15:30 timestamps. November 11 development cutoff lacks intended exit coverage. Legacy cache has no established provider/instrument/receipt provenance, provider finalization or verified session calendar. Nominal coverage is not certified sessions; sample insufficient for robustness. Dedicated provider pipeline is currently M5-specialized and not connected to Studio. No new acquisition or outcome evaluation performed. ORB-001 remains **BLOCKED BY UNVERIFIED DATA OR EXECUTION CONVENTIONS / APPROVAL**, NO TRADE. Prioritize practical reuse and avoid redesigning unrelated history tooling.
+**Research readiness evidence:** Operator's read-only audit found 1,188 US500 M15 cached bars, 831 development bars, eight NY-local dates with all 25 nominal 09:30–15:30 timestamps. November 11 development cutoff lacks intended exit coverage. Legacy cache has no established provider/instrument/receipt provenance, provider finalization or verified session calendar. Nominal coverage is not certified sessions; sample insufficient for robustness. Dedicated provider pipeline is currently M5-specialized and not connected to Studio. No new acquisition or outcome evaluation performed. ORB-001 remains **BLOCKED BY UNVERIFIED DATA OR EXECUTION CONVENTIONS**, NO TRADE. Prioritize practical reuse and avoid redesigning unrelated history tooling.
