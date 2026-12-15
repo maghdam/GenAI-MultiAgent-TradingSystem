@@ -149,3 +149,91 @@ def test_replay_does_not_repair_missing_link(paths, capsys):
     status, error = run(paths, receipt(), capsys)
     assert status == 2 and "stored_receipt_links_conflict" in error
     assert counts(paths[1]) == (1, 1, 1, 0)
+
+
+def m15_receipt():
+    data = receipt(timeframe="M15", rows=[
+        ["2026-10-19T00:00:00+00:00", 40001.0, 40003.0, 40000.0, 40002.0, 10]
+    ])
+    data.update(nominal_calendar_slots=1, unobserved_nominal_slots=0)
+    return data
+
+
+def run_m15(paths, data, capsys, *, expected_timeframe="M15"):
+    path, db = paths
+    sha = write(path, data)
+    args = ["--receipt", str(path), "--store", str(db),
+            "--expected-receipt-sha256", sha, "--import-receipt"]
+    if expected_timeframe is not None:
+        args.extend(["--timeframe", expected_timeframe])
+    status = store.main(args)
+    out = capsys.readouterr()
+    return status, json.loads(out.out) if status == 0 else out.err
+
+
+def test_m15_scope_reopens_and_replays_without_touching_m5(paths, capsys):
+    # Identical provider/account/instrument scope except timeframe.
+    assert run(paths, receipt(), capsys)[0] == 0
+    status, result = run_m15(paths, m15_receipt(), capsys)
+    assert status == 0 and result["inserted_bars"] == 1
+    status, result = run_m15(paths, m15_receipt(), capsys)
+    assert status == 0 and result["receipt_already_present"] is True
+    assert counts(paths[1]) == (2, 2, 2, 2)
+    with sqlite3.connect(paths[1]) as db:
+        assert db.execute("SELECT timeframe FROM scopes ORDER BY timeframe").fetchall() == [
+            ("M15",), ("M5",)
+        ]
+        for timeframe, raw, sha in db.execute(
+            "SELECT s.timeframe, r.raw, r.sha256 FROM receipts r JOIN scopes s ON r.scope_id=s.id"
+        ):
+            data, _ = store.validate_receipt_bytes(raw, sha, timeframe=timeframe)
+            assert data["timeframe"] == timeframe
+
+
+def test_m15_requires_explicit_selection_and_preserves_default_m5(paths, capsys):
+    assert run_m15(paths, m15_receipt(), capsys, expected_timeframe=None)[0] == 2
+    assert not paths[1].exists()
+    assert run_m15(paths, receipt(), capsys)[0] == 2
+    assert not paths[1].exists()
+    raw = store.canonical(m15_receipt())
+    with pytest.raises(store.ImportDenied, match="unsupported_receipt_identity"):
+        store.validate_receipt_bytes(raw, store.digest(raw))
+    assert run(paths, receipt(), capsys)[0] == 0
+
+
+@pytest.mark.parametrize("field,value", [
+    ("requested_start_utc", "2026-10-19T00:05:00+00:00"),
+    ("requested_end_exclusive_utc", "2026-10-19T00:10:00+00:00"),
+    ("fetched_at_utc", "2026-10-19T00:10:00+00:00"),
+    ("nominal_calendar_slots", 3),
+    ("timeframe", "M30"),
+    ("provider_has_more", True),
+])
+def test_invalid_m15_receipt_rejected_before_store(paths, capsys, field, value):
+    data = m15_receipt()
+    data[field] = value
+    assert run_m15(paths, data, capsys)[0] == 2
+    assert not paths[1].exists()
+
+
+@pytest.mark.parametrize("stamp", [
+    "2026-10-19T00:05:00+00:00",
+    "2026-10-19T00:15:00+00:00",
+])
+def test_m15_row_alignment_and_exclusive_end(paths, capsys, stamp):
+    data = m15_receipt()
+    data["rows"][0][0] = stamp
+    data["first_bar_utc"] = data["last_bar_utc"] = stamp
+    data["data_sha256"] = store.digest(store.canonical(data["rows"]))
+    assert run_m15(paths, data, capsys)[0] == 2
+    assert not paths[1].exists()
+
+
+def test_m15_conflicting_overlap_preserves_store(paths, capsys):
+    assert run_m15(paths, m15_receipt(), capsys)[0] == 0
+    data = m15_receipt()
+    data["rows"][0][-1] += 1
+    data["data_sha256"] = store.digest(store.canonical(data["rows"]))
+    status, error = run_m15(paths, data, capsys)
+    assert status == 2 and "observation_conflict" in error
+    assert counts(paths[1]) == (1, 1, 1, 1)
